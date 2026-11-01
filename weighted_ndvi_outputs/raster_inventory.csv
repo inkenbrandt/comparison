@@ -1,0 +1,10 @@
+site,footprint_days,weighted_folder_days,root_fallback_days,duplicate_root_copies_ignored,ndvi_scenes,ndvi_days,matched_days,multiple_scene_days
+US-CdM,703,703,0,0,466,361,293,96
+US-UTD,831,831,0,831,657,508,319,137
+US-UTE,463,463,0,463,526,409,162,105
+US-UTG,199,199,0,199,259,203,106,52
+US-UTJ,492,492,0,492,561,438,235,116
+US-UTL,283,283,0,283,466,358,120,95
+US-UTM,924,924,0,924,0,0,0,0
+US-UTV,736,736,0,736,668,510,299,141
+US-UTW,1544,1544,0,1544,804,616,489,159
