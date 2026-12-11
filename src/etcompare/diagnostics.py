@@ -113,6 +113,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from etcompare.adapters.station import parse_dates
 from etcompare.bootstrap import (
     PairedSample,
     _replicates,
@@ -124,12 +125,14 @@ from etcompare.cohorts import Cohort
 from etcompare.config import (
     ET_UNIT,
     BootstrapSpec,
+    CovariateTableSpec,
     DiagnosticsSpec,
     DiagnosticVariableSpec,
     MetricSpec,
     to_plain,
 )
-from etcompare.errors import ContractError
+from etcompare.errors import ContractError, DataValidationError, SchemaError
+from etcompare.io.tables import read_any
 from etcompare.metrics import METRIC_DEFINITIONS, compute_metrics
 from etcompare.schemas import (
     CLOSURE_MAGNITUDE,
@@ -290,8 +293,44 @@ def training_quantile_edges(var: DiagnosticVariableSpec,
     return tuple(float(x) for x in edges)
 
 
-def resolve_bins(spec: DiagnosticsSpec, station_daily: CanonicalTable | pd.DataFrame
-                 ) -> dict[str, BinDefinition]:
+def load_covariate_table(
+    spec: CovariateTableSpec, source: pd.DataFrame | None = None
+) -> pd.DataFrame:
+    """Read and validate an external daily covariate table into ``(site_id, date, ...)``."""
+    if source is not None:
+        df, where = source.copy(), f"covariate table {spec.name}"
+    else:
+        if spec.path is None:
+            raise ContractError(f"covariate_tables.{spec.name}: path not declared",
+                                config_key=f"covariate_tables.{spec.name}.path")
+        df, where = read_any(spec.path), str(spec.path)
+    if spec.date_column not in df.columns and df.index.name == spec.date_column:
+        df = df.reset_index()
+    else:
+        df = df.reset_index(drop=True)
+    needed = [spec.date_column] + ([spec.site_column] if spec.site_column else [])
+    missing = [c for c in needed if c not in df.columns]
+    if missing:
+        raise SchemaError(f"{where}: mapped column(s) {missing} not found; available: "
+                          f"{list(df.columns)}")
+    report = ValidationReport(where)
+    dates = parse_dates(df[spec.date_column], spec.date_format, spec.date_column, report)
+    if not report.ok:
+        raise DataValidationError(report.summary(), report=report)
+    sites = (df[spec.site_column].astype("string").str.strip() if spec.site_column
+             else pd.Series(spec.site_id, index=df.index, dtype="string"))
+    out = df.copy()
+    out["site_id"] = sites
+    out["date"] = dates
+    check_primary_key(out, ("site_id", "date"), table=f"covariate table {spec.name}")
+    return out
+
+
+def resolve_bins(
+    spec: DiagnosticsSpec,
+    station_daily: CanonicalTable | pd.DataFrame,
+    covariates: Mapping[str, pd.DataFrame] | None = None,
+) -> dict[str, BinDefinition]:
     """Bins of every usable binned variable, from the configuration and variable values only.
 
     No errors, modeled values or observations of ET enter this function, so bins
@@ -322,6 +361,10 @@ def resolve_bins(spec: DiagnosticsSpec, station_daily: CanonicalTable | pd.DataF
         elif v.source == "station" and v.column in frame.columns:
             out[name] = BinDefinition.from_edges(name, training_quantile_edges(v, frame),
                                                  "training_quantiles")
+        elif (v.source == "covariate" and covariates is not None and v.table is not None
+              and v.table in covariates and v.column in covariates[v.table].columns):
+            out[name] = BinDefinition.from_edges(
+                name, training_quantile_edges(v, covariates[v.table]), "training_quantiles")
     return out
 
 
@@ -434,6 +477,7 @@ def diagnose_comparison(
     station_daily: CanonicalTable | pd.DataFrame | Sequence[CanonicalTable | pd.DataFrame],
     extractions: CanonicalTable | pd.DataFrame | Sequence[CanonicalTable | pd.DataFrame] = (),
     bootstrap: BootstrapSpec | None = None,
+    covariate_tables: Mapping[str, pd.DataFrame] | None = None,
 ) -> DiagnosticsResult:
     """Closure, provenance, conditional-error and process diagnostics of ``cohort``.
 
@@ -474,7 +518,7 @@ def diagnose_comparison(
     check_primary_key(obs, STATION_DAILY.primary_key, table=f"station_daily ({cid})")
 
     # Bins first: fixed from the configuration and variable values, before any error exists.
-    bins = resolve_bins(spec, obs)
+    bins = resolve_bins(spec, obs, covariates=covariate_tables)
 
     paired = paired.sort_values([*_GROUP, "date"], ignore_index=True)
     paired["error_mm"] = paired["modeled_mm"] - paired["observed_mm"]
@@ -509,7 +553,8 @@ def diagnose_comparison(
     values: dict[str, np.ndarray] = {}
     n_cohort_days = paired[["cohort_id", "site_id", "date"]].drop_duplicates().shape[0]
     for name, v in spec.variables.items():
-        got = _variable_values(v, obs, ext, paired, cohort, report)
+        got = _variable_values(v, obs, ext, paired, cohort, report,
+                               covariates=covariate_tables)
         if isinstance(got, tuple):
             code, reason = got
             for analysis in _analyses_of(spec, name):
@@ -599,7 +644,8 @@ def _analyses_of(spec: DiagnosticsSpec, name: str) -> list[str]:
 
 
 def _variable_values(v: DiagnosticVariableSpec, obs: pd.DataFrame, ext: pd.DataFrame | None,
-                     paired: pd.DataFrame, cohort: Cohort, report: ValidationReport
+                     paired: pd.DataFrame, cohort: Cohort, report: ValidationReport,
+                     covariates: Mapping[str, pd.DataFrame] | None = None,
                      ) -> np.ndarray | tuple[str, str]:
     """Values aligned with ``paired`` rows, or (reason_code, reason) when unusable."""
     if v.status == "unverified":
@@ -608,6 +654,15 @@ def _variable_values(v: DiagnosticVariableSpec, obs: pd.DataFrame, ext: pd.DataF
         if v.column not in obs.columns:
             return "column_missing", f"station column {v.column!r} not found"
         col = obs[["site_id", "date", v.column]]
+        frame = paired[["site_id", "date"]].merge(col, on=["site_id", "date"], how="left",
+                                                  validate="many_to_one")
+    elif v.source == "covariate":
+        if covariates is None or v.table is None or v.table not in covariates:
+            return "covariate_not_supplied", f"covariate table {v.table!r} was not supplied"
+        cov = covariates[v.table]
+        if v.column not in cov.columns:
+            return "column_missing", f"covariate column {v.column!r} not found in {v.table!r}"
+        col = cov[["site_id", "date", v.column]]
         frame = paired[["site_id", "date"]].merge(col, on=["site_id", "date"], how="left",
                                                   validate="many_to_one")
     else:

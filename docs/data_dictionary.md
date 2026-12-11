@@ -299,9 +299,9 @@ Extra columns are allowed and kept.
 | `site_id` | string |  | key | Station |
 | `date` | date |  | key | Station-day label |
 | `height_cm` | float | cm | yes | Crop height |
-| `season_start` | date |  | no | First day of this year's growing season |
-| `season_end` | date |  | no | Last day of this year's growing season |
-| `in_season` | bool |  | no | season_start <= date <= season_end |
+| `season_start` | date |  | yes | First day of this year's growing season |
+| `season_end` | date |  | yes | Last day of this year's growing season |
+| `in_season` | bool |  | yes | season_start <= date <= season_end |
 
 ## metrics
 

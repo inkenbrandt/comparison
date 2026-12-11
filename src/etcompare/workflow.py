@@ -1121,15 +1121,20 @@ class Workflow:
             use_boot = ds.bootstrap if "bootstrap" not in self.cfg.run.skip else None
 
             def run_diag(ds: Any = ds, use_boot: str | None = use_boot) -> Outcome:
-                from etcompare.diagnostics import diagnose_comparison
+                from etcompare.diagnostics import diagnose_comparison, load_covariate_table
 
                 t0 = time.perf_counter()
                 d = replace(ds, bootstrap=use_boot)
+                cov_names = sorted({v.table for v in ds.variables.values()
+                                    if v.source == "covariate" and v.table})
+                cov_tables = {n: load_covariate_table(self.cfg.covariate_table(n))
+                              for n in cov_names}
                 dg = diagnose_comparison(
                     self.cohort(cid), d, self.cfg.metric_set(ds.metric_set),
                     station_daily=self.stations(self.comparison_sites(spec)),
                     extractions=[self.source(s) for s in spec.sources],
-                    bootstrap=self.cfg.bootstrap_spec(use_boot) if use_boot else None)
+                    bootstrap=self.cfg.bootstrap_spec(use_boot) if use_boot else None,
+                    covariate_tables=cov_tables or None)
                 stem = out / f"{cid}__{ds.diagnostics_id}"
                 for name, t in (("closure", dg.closure), ("provenance", dg.provenance),
                                 ("conditional", dg.conditional),
@@ -1147,9 +1152,14 @@ class Workflow:
                 return Outcome()
 
             def key_diag(ds: Any = ds, use_boot: str | None = use_boot) -> Any:
+                cov_names = sorted({v.table for v in ds.variables.values()
+                                    if v.source == "covariate" and v.table})
+                cov_keys = [(to_plain(ct), file_identity(ct.path) if ct.path is not None else None)
+                            for n in cov_names for ct in (self.cfg.covariate_table(n),)]
                 return [self.cohort_key(cid), to_plain(ds),
                         to_plain(self.cfg.metric_set(ds.metric_set)),
-                        to_plain(self.cfg.bootstrap_spec(use_boot)) if use_boot else None]
+                        to_plain(self.cfg.bootstrap_spec(use_boot)) if use_boot else None,
+                        cov_keys]
 
             units.append(Unit("analyze", "diagnostics",
                               f"diagnostics:{cid}__{ds.diagnostics_id}", key_diag, run_diag,

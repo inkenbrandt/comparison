@@ -141,7 +141,10 @@ def adapt_station_daily(
     else:
         path = os.fspath(source)
         df, where, sha = read_any(path), path, file_sha256(path)
-    df = df.reset_index(drop=True)
+    if spec.date_column not in df.columns and df.index.name == spec.date_column:
+        df = df.reset_index()
+    else:
+        df = df.reset_index(drop=True)
     report = ValidationReport(where)
     exclusions = ExclusionLog()
 

@@ -227,3 +227,37 @@ def test_station_allow_raw_only_and_provenance():
     assert len(raw_ref) == 1 and raw_ref["observed_mm"].iloc[0] == 2.0
     assert len(reference_values(r.table, "et_corrected_measured")) == 0
     assert len(reference_values(r.table, "et_corrected_inclusive")) == 0
+
+
+def test_station_and_extracted_wide_with_index_date():
+    dates = pd.date_range("2025-01-01", periods=3)
+    df = pd.DataFrame({
+        "et": [1.0, 2.0, np.nan],
+        "et_corr": [1.1, 2.2, 3.0],
+        "et_gap": [False, False, True],
+        "ssebop": [1.2, 2.1, 2.9],
+        "sims": [0.9, np.nan, 3.1],
+    }, index=pd.DatetimeIndex(dates, name="record_date"))
+    st_spec = StationTableSpec(
+        site_id="US-XXX", date_column="record_date",
+        reference_columns={"et_raw": "et", "et_corrected": "et_corr"},
+        gap_flag_column="et_gap", units={"et": "mm/day", "et_corr": "mm/day"},
+    )
+    r_st = adapt_station_daily(df, st_spec, STATION)
+    assert list(r_st.frame["date"]) == list(dates)
+    assert list(r_st.frame["reference_provenance"]) == [
+        "corrected_from_raw", "corrected_from_raw", "corrected_filled",
+    ]
+
+    ex_spec = ExtractedTableSpec(
+        name="wide_t", layout="wide", site_id="US-XXX", date_column="record_date",
+        model_columns={"ssebop": "ssebop", "sims": "sims"},
+        extraction_method="upstream_footprint_weighted",
+        units={"ssebop": "mm/day", "sims": "mm/day"},
+        footprint_set_id="W", footprint_method="et_weighted",
+    )
+    r_ex = adapt_extracted_table(df, ex_spec, models=MODELS)
+    assert len(r_ex.frame) == 6
+    assert set(r_ex.frame["model"]) == {"ssebop", "sims"}
+    assert set(r_ex.frame["extraction_method"]) == {"upstream_footprint_weighted"}
+    assert r_ex.frame["et_mm"].isna().sum() == 1

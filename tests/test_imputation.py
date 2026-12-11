@@ -244,3 +244,24 @@ def test_crop_height_config():
              "growing_season_source": "nope"}]})
     with pytest.raises(ContractError, match="height_units"):
         CropHeightTableSpec("c", None, "d", "h", "inch", "a", "b", site_id=SITE)
+
+
+def test_crop_height_multi_zone_and_no_seasons():
+    df = pd.DataFrame([
+        (SITE, "NE", "2024-05-01", 0.25),
+        (SITE, "SW", "2024-05-01", 0.40),
+        (SITE, "NE", "2024-05-02", 0.30),
+        (SITE, "SW", "2024-05-02", 0.45),
+    ], columns=["stationid", "zone_name", "height_date", "height_m"])
+    spec = CropHeightTableSpec(
+        name="zoned", path=None, date_column="height_date", height_column="height_m",
+        height_units="m", site_column="stationid", zone_column="zone_name",
+        zone_filter={SITE: "NE"},
+    )
+    res = adapt_crop_height(df, spec)
+    assert len(res.frame) == 2
+    assert list(res.frame["height_cm"]) == [25.0, 30.0]
+    assert res.frame["season_start"].isna().all()
+    assert res.frame["in_season"].isna().all()
+    assert growing_season_windows(res) == ()
+    assert len(res.exclusions) == 1

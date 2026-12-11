@@ -105,7 +105,7 @@ MULTIPLICITY_POLICIES: Final = ("holm", "bonferroni")
 #: Where a diagnostic variable is read (guide step 12; ``etcompare.diagnostics``):
 #: a ``station_daily`` column (``src_*`` source columns, D-020, or canonical ones) or an
 #: ``extractions`` column of the cohort's side (e.g. ``fp_weight_retained_frac``).
-DIAGNOSTIC_SOURCES: Final = ("station", "extraction")
+DIAGNOSTIC_SOURCES: Final = ("station", "extraction", "covariate")
 #: How far a variable's meaning and units are established. ``unverified`` variables are
 #: declared only to record why their diagnostic is ``not_available``; they are never used.
 VARIABLE_STATUSES: Final = ("verified", "provisional", "unverified")
@@ -153,11 +153,10 @@ EVIDENCE_CLASSES: Final = ("management_record", "photo_observation",
 #: declared to be in the station's own timezone, and its calendar date is the station day.
 #: No other rule exists, so a log in another timezone is refused rather than shifted.
 EVENT_DAY_RULES: Final = ("station_local_date",)
-#: Columns an event table must map (``end_timestamp`` is optional: without it an event
-#: lasts one station day).
-EVENT_COLUMNS: Final = ("event_id", "site", "timestamp", "event_type", "event_source",
-                        "observer", "notes")
-EVENT_OPTIONAL_COLUMNS: Final = ("end_timestamp",)
+#: Columns an event table must map (``end_timestamp``, ``event_source``, ``observer``
+#: and ``notes`` are optional).
+EVENT_COLUMNS: Final = ("event_id", "site", "timestamp", "event_type")
+EVENT_OPTIONAL_COLUMNS: Final = ("end_timestamp", "event_source", "observer", "notes")
 #: What happens to events whose date the log calls approximate.
 APPROXIMATE_POLICIES: Final = ("flag", "exclude")
 #: How a weather variable is summarised over an event window.
@@ -202,7 +201,8 @@ CONFIG_SECTIONS: Final = (
     "stations", "products", "model_aliases", "site_aliases", "station_tables",
     "extracted_tables", "openet_rasters", "footprint_sets", "raster_extractions",
     "footprint_aggregations", "comparisons", "period_aggregations", "crop_height_tables",
-    "metric_sets", "bootstrap", "rankings", "diagnostics", "representativeness",
+    "covariate_tables", "metric_sets", "bootstrap", "rankings", "diagnostics",
+    "representativeness",
     "satellite_support", "event_tables", "event_analyses", "anomalies", "water_balances",
     "scenarios", "ensembles", "footprint_stacks", "footprint_comparisons", "run", "report",
     "cache", "processing", "upstream", "decisions", "output_dir", "data_roots",
@@ -212,7 +212,7 @@ _SECTION_ID_FIELDS: Final[Mapping[str, str]] = MappingProxyType({
     "station_tables": "site_id", "extracted_tables": "name", "footprint_sets": "set_id",
     "raster_extractions": "name", "footprint_aggregations": "method_id",
     "comparisons": "comparison_id", "period_aggregations": "aggregation_id",
-    "crop_height_tables": "name", "metric_sets": "metric_set_id",
+    "crop_height_tables": "name", "covariate_tables": "name", "metric_sets": "metric_set_id",
     "bootstrap": "bootstrap_id", "rankings": "ranking_id", "diagnostics": "diagnostics_id",
     "representativeness": "representativeness_id",
     "satellite_support": "satellite_support_id", "event_tables": "name",
@@ -546,19 +546,26 @@ class StationTableSpec:
 class ExtractedTableSpec:
     """Mapping for a pre-extracted OpenET table (contract section 5).
 
-    ``value_columns`` maps each ET column to its extraction-method label and
-    ``units`` maps each ET column to its declared unit. The footprint set and
-    weighting method are declared, never read from filenames.
+    Supports ``layout="long"`` (default; ``model_column`` + ``value_columns`` mapping
+    each ET column to its extraction-method label) and ``layout="wide"`` (one column
+    per model in ``model_columns`` with a single ``extraction_method`` label, such as
+    ``stationdata_oet_<site>.parquet``). The footprint set and weighting method are
+    declared, never read from filenames.
     """
 
     name: str
-    site_column: str
-    model_column: str
     date_column: str
-    value_columns: Mapping[str, str]
     units: Mapping[str, str]
     footprint_set_id: str
     footprint_method: str
+    site_column: str | None = None
+    site_id: str | None = None
+    model_column: str | None = None
+    value_columns: Mapping[str, str] = field(default_factory=dict)
+    model_columns: Mapping[str, str] = field(default_factory=dict)
+    extraction_method: str | None = None
+    layout: str = "long"
+    date_format: str = "%Y-%m-%d"
     path: Path | None = None
     weight_sum_column: str | None = None
     retained_weight_column: str | None = None
@@ -571,40 +578,64 @@ class ExtractedTableSpec:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "value_columns", _frozen_map(self.value_columns))
+        object.__setattr__(self, "model_columns", _frozen_map(self.model_columns))
         object.__setattr__(self, "processing_tags", tuple(self.processing_tags or ()))
         key = f"extracted_tables.{self.name}"
         where = str(self.path) if self.path else f"extracted table {self.name}"
+        _choice(self.layout, ("long", "wide"), input=where, field="layout",
+                config_key=f"{key}.layout")
         for t in self.processing_tags:
             if not re.fullmatch(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*", str(t)):
                 raise ContractError(f"{key}: processing tag {t!r} must be "
                                     "underscore-separated letters and digits",
                                     config_key=f"{key}.processing_tags")
-        for f in ("site_column", "model_column", "date_column", "footprint_set_id",
-                  "footprint_method"):
+        for f in ("date_column", "footprint_set_id", "footprint_method"):
             _require(getattr(self, f), input=where, field=f, config_key=f"{key}.{f}")
-        if not self.value_columns:
-            raise ContractError(f"{where}: no ET value columns declared",
-                                config_key=f"{key}.value_columns")
-        for col, label in self.value_columns.items():
-            if not label:
+        if not self.site_column and not self.site_id:
+            _require(self.site_column, input=where, field="site_column",
+                     config_key=f"{key}.site_column")
+        if self.site_column and self.site_id:
+            raise ContractError(f"{where}: declare either site_column or site_id, not both",
+                                config_key=f"{key}.site_id")
+        if self.layout == "long":
+            _require(self.model_column, input=where, field="model_column",
+                     config_key=f"{key}.model_column")
+            if not self.value_columns:
+                raise ContractError(f"{where}: no ET value columns declared",
+                                    config_key=f"{key}.value_columns")
+            for col, label in self.value_columns.items():
+                if not label:
+                    raise ContractError(
+                        f"column '{col}' needs an extraction_method label", input=where,
+                        field=col, config_key=f"{key}.value_columns.{col}",
+                    )
+                if not _METHOD_ID.match(label):
+                    raise ContractError(
+                        f"extraction_method label {label!r} for column '{col}' must be snake_case",
+                        config_key=f"{key}.value_columns.{col}",
+                    )
+            labels = list(self.value_columns.values())
+            if len(set(labels)) != len(labels):
+                raise ContractError(f"{where}: extraction_method labels must be unique: {labels}",
+                                    config_key=f"{key}.value_columns")
+            et_cols = tuple(self.value_columns)
+        else:
+            if not self.model_columns:
+                raise ContractError(f"{where}: wide extracted table needs model_columns",
+                                    config_key=f"{key}.model_columns")
+            _require(self.extraction_method, input=where, field="extraction_method",
+                     config_key=f"{key}.extraction_method")
+            if not _METHOD_ID.match(str(self.extraction_method)):
                 raise ContractError(
-                    f"column '{col}' needs an extraction_method label", input=where,
-                    field=col, config_key=f"{key}.value_columns.{col}",
+                    f"extraction_method label {self.extraction_method!r} must be snake_case",
+                    config_key=f"{key}.extraction_method",
                 )
-            if not _METHOD_ID.match(label):
-                raise ContractError(
-                    f"extraction_method label {label!r} for column '{col}' must be snake_case",
-                    config_key=f"{key}.value_columns.{col}",
-                )
-        labels = list(self.value_columns.values())
-        if len(set(labels)) != len(labels):
-            raise ContractError(f"{where}: extraction_method labels must be unique: {labels}",
-                                config_key=f"{key}.value_columns")
+            et_cols = tuple(self.model_columns)
         units = _frozen_map(self.units)
         object.__setattr__(self, "units", MappingProxyType({
             col: normalize_et_units(units.get(col), input=where, field=col,
                                     config_key=f"{key}.units.{col}")
-            for col in self.value_columns
+            for col in et_cols
         }))
         if self.retained_weight_column and not self.retained_weight_denominator:
             raise ContractError(
@@ -1045,11 +1076,12 @@ class GrowingSeasonWindow:
 
 @dataclass(frozen=True)
 class CropHeightTableSpec:
-    """A daily crop-height table with the crop model's growing season.
+    """A daily crop-height table, optionally carrying the crop model's growing season.
 
     ``season_start_column`` / ``season_end_column`` hold the season of each day's
-    year (inclusive dates); they define the growing season. ``active_column``,
-    when given, must be non-null exactly inside the season (checked on load).
+    year (inclusive dates); when omitted, the table supplies crop height only and
+    contributes no growing-season windows. ``zone_column`` + ``zone_filter`` (a single
+    zone name or ``{site_id: zone}`` mapping) selects one zone for multi-zone tables.
     """
 
     name: str
@@ -1057,11 +1089,13 @@ class CropHeightTableSpec:
     date_column: str
     height_column: str
     height_units: str
-    season_start_column: str
-    season_end_column: str
+    season_start_column: str | None = None
+    season_end_column: str | None = None
     site_id: str | None = None
     site_column: str | None = None
     active_column: str | None = None
+    zone_column: str | None = None
+    zone_filter: str | Mapping[str, str] | None = None
     date_format: str = "%Y-%m-%d"
     #: ``error`` (default) or ``skip_growing_season`` when the file is absent.
     on_missing: str = "error"
@@ -1072,8 +1106,28 @@ class CropHeightTableSpec:
                 config_key=f"{key}.on_missing")
         _require(self.name, input="crop height table", field="name",
                  config_key="crop_height_tables[].name")
-        for f in ("date_column", "height_column", "season_start_column", "season_end_column"):
+        for f in ("date_column", "height_column"):
             _require(getattr(self, f), input=key, field=f, config_key=f"{key}.{f}")
+        if bool(self.season_start_column) != bool(self.season_end_column):
+            raise ContractError(
+                f"{key}: declare both season_start_column and season_end_column, or neither",
+                config_key=f"{key}.season_start_column",
+            )
+        if self.active_column and not self.season_start_column:
+            raise ContractError(
+                f"{key}: active_column requires season_start_column and season_end_column",
+                config_key=f"{key}.active_column",
+            )
+        if self.zone_filter is not None:
+            if not self.zone_column:
+                raise ContractError(f"{key}: zone_filter requires zone_column",
+                                    config_key=f"{key}.zone_column")
+            if isinstance(self.zone_filter, Mapping):
+                object.__setattr__(self, "zone_filter",
+                                   MappingProxyType({str(k): str(v)
+                                                     for k, v in self.zone_filter.items()}))
+            else:
+                object.__setattr__(self, "zone_filter", str(self.zone_filter))
         _choice(self.height_units, tuple(HEIGHT_UNITS), input=key, field="height_units",
                 config_key=f"{key}.height_units")
         if (self.site_id is None) == (self.site_column is None):
@@ -1588,6 +1642,38 @@ def _edges(value: object, *, key: str, field: str, closed_range: tuple[float, fl
 
 
 @dataclass(frozen=True)
+class CovariateTableSpec:
+    """An external daily covariate table for conditioning diagnostics (e.g. NDVI, PRISM).
+
+    Must declare ``date_column``, ``day_definition`` (from :data:`PRODUCT_DAY_DEFINITIONS`),
+    and either ``site_column`` (multi-site CSV/Parquet) or scalar ``site_id`` (single-site).
+    """
+
+    name: str
+    path: Path | None
+    date_column: str
+    day_definition: str = "unknown"
+    site_id: str | None = None
+    site_column: str | None = None
+    date_format: str = "%Y-%m-%d"
+    units: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        key = f"covariate_tables.{self.name}"
+        _require(self.name, input="covariate table", field="name",
+                 config_key="covariate_tables[].name")
+        if not _METHOD_ID.match(str(self.name)):
+            raise ContractError(f"{key}: name must be snake_case", config_key=key)
+        _require(self.date_column, input=key, field="date_column", config_key=f"{key}.date_column")
+        _choice(self.day_definition, PRODUCT_DAY_DEFINITIONS, input=key, field="day_definition",
+                config_key=f"{key}.day_definition")
+        if (self.site_id is None) == (self.site_column is None):
+            raise ContractError(f"{key}: declare exactly one of site_id and site_column",
+                                config_key=f"{key}.site_id")
+        object.__setattr__(self, "units", _frozen_map(self.units))
+
+
+@dataclass(frozen=True)
 class DiagnosticVariableSpec:
     """A conditioning variable of the step-12 diagnostics, declared before any error is seen.
 
@@ -1621,6 +1707,7 @@ class DiagnosticVariableSpec:
     n_sectors: int | None = None
     measured_days_only: bool = False
     note: str | None = None
+    table: str | None = None
 
     @property
     def binned(self) -> bool:
@@ -1633,6 +1720,11 @@ class DiagnosticVariableSpec:
             _require(getattr(self, f), input=key, field=f, config_key=f"{key}.{f}")
         _choice(self.source, DIAGNOSTIC_SOURCES, input=key, field="source",
                 config_key=f"{key}.source")
+        if self.source == "covariate":
+            _require(self.table, input=key, field="table", config_key=f"{key}.table")
+        elif self.table is not None:
+            raise ContractError(f"{key}: table applies only when source is 'covariate'",
+                                config_key=f"{key}.table")
         _choice(self.status, VARIABLE_STATUSES, input=key, field="status",
                 config_key=f"{key}.status")
         _choice(self.kind, VARIABLE_KINDS, input=key, field="kind", config_key=f"{key}.kind")
@@ -2415,12 +2507,23 @@ class EventTableSpec:
     approximate_date_patterns: tuple[str, ...]
     management_records: tuple[ManagementRecordSpec, ...] = ()
     description: str | None = None
+    row_filter: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    evidence_class_default: str = "unknown"
 
     def __post_init__(self) -> None:
         self._check_management_records()
         _require(self.name, input="event table", field="name",
                  config_key="event_tables[].name")
         key = f"event_tables.{self.name}"
+        _choice(self.evidence_class_default, EVIDENCE_CLASSES, input=key,
+                field="evidence_class_default", config_key=f"{key}.evidence_class_default")
+        rf: dict[str, tuple[str, ...]] = {}
+        for col, vals in (self.row_filter or {}).items():
+            if isinstance(vals, str) or not hasattr(vals, "__iter__"):
+                raise ContractError(f"{key}: row_filter.{col} must be a list of allowed values",
+                                    config_key=f"{key}.row_filter.{col}")
+            rf[str(col)] = tuple(str(v) for v in vals)
+        object.__setattr__(self, "row_filter", MappingProxyType(rf))
         if not _METHOD_ID.match(str(self.name)):
             raise ContractError(f"{key}: name must be snake_case", config_key=key)
         _require(self.path, input=key, field="path", config_key=f"{key}.path")
@@ -3882,6 +3985,7 @@ class Config:
     comparisons: tuple[ComparisonSpec, ...] = ()
     period_aggregations: tuple[PeriodAggregationSpec, ...] = ()
     crop_height_tables: tuple[CropHeightTableSpec, ...] = ()
+    covariate_tables: tuple[CovariateTableSpec, ...] = ()
     metric_sets: tuple[MetricSpec, ...] = ()
     bootstrap: tuple[BootstrapSpec, ...] = ()
     rankings: tuple[RankingSpec, ...] = ()
@@ -4256,6 +4360,15 @@ class Config:
         raise KeyError(satellite_support_id)
 
     def _check_diagnostics(self) -> None:
+        cov_names = [t.name for t in self.covariate_tables]
+        if len(set(cov_names)) != len(cov_names):
+            raise ContractError(f"duplicate covariate table name in {cov_names}",
+                                config_key="covariate_tables")
+        for t in self.covariate_tables:
+            if t.site_id is not None and t.site_id not in self.stations:
+                raise ContractError(f"covariate_tables.{t.name}: station {t.site_id} not "
+                                    "declared", config_key=f"stations.{t.site_id}")
+        cov_set = set(cov_names)
         dids = [d.diagnostics_id for d in self.diagnostics]
         if len(set(dids)) != len(dids):
             raise ContractError(f"duplicate diagnostics_id in {dids}", config_key="diagnostics")
@@ -4264,6 +4377,12 @@ class Config:
         cids = {c.comparison_id for c in self.comparisons}
         for d in self.diagnostics:
             key = f"diagnostics.{d.diagnostics_id}"
+            for vname, v in d.variables.items():
+                if v.source == "covariate" and v.table not in cov_set:
+                    raise ContractError(
+                        f"{key}.variables.{vname}: covariate table {v.table!r} not declared in "
+                        "covariate_tables", config_key=f"{key}.variables.{vname}.table",
+                    )
             ms = sets.get(d.metric_set)
             if ms is None:
                 raise ContractError(f"{key}: metric_set {d.metric_set!r} not declared in "
@@ -4285,6 +4404,12 @@ class Config:
             if unknown:
                 raise ContractError(f"{key}: comparisons {sorted(unknown)} not declared",
                                     config_key=f"{key}.comparisons")
+
+    def covariate_table(self, name: str) -> CovariateTableSpec:
+        for t in self.covariate_tables:
+            if t.name == name:
+                return t
+        raise KeyError(name)
 
     def diagnostics_spec(self, diagnostics_id: str) -> DiagnosticsSpec:
         for d in self.diagnostics:
@@ -4628,10 +4753,10 @@ def _config_from_dict(data: Mapping[str, Any], *, base_dir: Path | None,
         kw = dict(body)
         kw["path"] = _path(kw.get("path"), base_dir)
         kw.setdefault("name", f"extracted_{i}")
-        for req in ("site_column", "model_column", "date_column", "footprint_set_id",
-                    "footprint_method"):
+        for req in ("date_column", "footprint_set_id", "footprint_method"):
             kw.setdefault(req, None)
         kw.setdefault("value_columns", {})
+        kw.setdefault("model_columns", {})
         kw.setdefault("units", {})
         if "processing_tags" in kw:
             kw["processing_tags"] = tuple(kw["processing_tags"] or ())
@@ -4711,11 +4836,19 @@ def _config_from_dict(data: Mapping[str, Any], *, base_dir: Path | None,
     for i, body in enumerate(data.get("crop_height_tables") or []):
         _check_keys(body, ch_fields, f"crop_height_tables[{i}]")
         kw = {f: body.get(f) for f in ("name", "path", "date_column", "height_column",
-                                       "height_units", "season_start_column",
-                                       "season_end_column")}
+                                       "height_units")}
         kw.update({k: v for k, v in body.items() if k not in kw})
         kw["path"] = _path(kw.get("path"), base_dir)
         crop_tables.append(CropHeightTableSpec(**kw))
+
+    cov_tables = []
+    cv_fields = set(CovariateTableSpec.__dataclass_fields__)
+    for i, body in enumerate(data.get("covariate_tables") or []):
+        _check_keys(body, cv_fields, f"covariate_tables[{i}]")
+        kw = {f: body.get(f) for f in ("name", "path", "date_column")}
+        kw.update({k: v for k, v in body.items() if k not in kw})
+        kw["path"] = _path(kw.get("path"), base_dir)
+        cov_tables.append(CovariateTableSpec(**kw))
 
     metric_sets = []
     ms_fields = set(MetricSpec.__dataclass_fields__)
@@ -4788,7 +4921,8 @@ def _config_from_dict(data: Mapping[str, Any], *, base_dir: Path | None,
     ev_fields = set(EventTableSpec.__dataclass_fields__)
     for i, body in enumerate(data.get("event_tables") or []):
         _check_keys(body, ev_fields, f"event_tables[{i}]")
-        kw = {f: body.get(f) for f in ev_fields}
+        kw = {f: body.get(f) for f in ev_fields if f in body or f not in (
+            "management_records", "description", "row_filter", "evidence_class_default")}
         kw["path"] = _path(kw.get("path"), base_dir)
         events.append(EventTableSpec(**kw))
 
@@ -4902,6 +5036,7 @@ def _config_from_dict(data: Mapping[str, Any], *, base_dir: Path | None,
         comparisons=tuple(comparisons),
         period_aggregations=tuple(period_aggs),
         crop_height_tables=tuple(crop_tables),
+        covariate_tables=tuple(cov_tables),
         metric_sets=tuple(metric_sets),
         bootstrap=tuple(bootstraps),
         rankings=tuple(rankings),

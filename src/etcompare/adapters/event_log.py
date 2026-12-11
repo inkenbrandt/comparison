@@ -122,10 +122,28 @@ def adapt_event_table(source: str | os.PathLike[str] | pd.DataFrame, spec: Event
     df = df.reset_index(drop=True)
     report = ValidationReport(where)
     cols = spec.columns
-    missing = [c for c in cols.values() if c not in df.columns]
+    filter_cols = list(spec.row_filter)
+    missing = [c for c in (*cols.values(), *filter_cols) if c not in df.columns]
     if missing:
         raise SchemaError(f"{where}: mapped column(s) {missing} not found; available: "
                           f"{list(df.columns)}")
+
+    exclusions = ExclusionLog()
+    n_rows_read = len(df)
+    if spec.row_filter:
+        keep_rf = pd.Series(True, index=df.index)
+        for fcol, allowed in spec.row_filter.items():
+            vals = _text(df[fcol])
+            ok = vals.isin(list(allowed)).fillna(False).astype(bool)
+            for v, n in vals[~ok].fillna("<null>").value_counts().sort_index().items():
+                exclusions.add(STAGE, format_key(event_table=spec.name, filter_col=fcol, value=v),
+                               "filtered_out", severity="info",
+                               detail=f"{n} row(s) excluded by row_filter.{fcol}")
+            keep_rf &= ok
+        if (~keep_rf).any():
+            report.info("row_filtered", f"{int((~keep_rf).sum())} row(s) excluded by row_filter",
+                        n_rows=int((~keep_rf).sum()))
+            df = df.loc[keep_rf].reset_index(drop=True)
 
     # Event IDs are a key of the whole log, so they are checked on every row.
     ids = _text(df[cols["event_id"]])
@@ -138,7 +156,6 @@ def adapt_event_table(source: str | os.PathLike[str] | pd.DataFrame, spec: Event
                      "more than once", field=cols["event_id"], n_rows=int(dup.sum()))
 
     station = _text(df[cols["site"]])
-    exclusions = ExclusionLog()
     mapped = station.isin(list(spec.site_mapping)).fillna(False).astype(bool)
     for sid, n in station[~mapped].fillna("<null>").value_counts().sort_index().items():
         exclusions.add(STAGE, format_key(event_table=spec.name, source_station=sid),
@@ -174,13 +191,17 @@ def adapt_event_table(source: str | os.PathLike[str] | pd.DataFrame, spec: Event
         report.error("undeclared_event_types", f"event type(s) {dict(undeclared.value_counts())} "
                      f"are not declared in {key}.event_types", field=cols["event_type"],
                      config_key=f"{key}.event_types", n_rows=len(undeclared))
-    esrc = _text(rows[cols["event_source"]])
-    unmapped = esrc[esrc.notna() & ~esrc.isin(list(spec.evidence_classes))]
-    if len(unmapped):
-        report.error("undeclared_event_sources", f"event source(s) {dict(unmapped.value_counts())}"
-                     f" have no evidence class in {key}.evidence_classes",
-                     field=cols["event_source"], config_key=f"{key}.evidence_classes",
-                     n_rows=len(unmapped))
+    if "event_source" in cols:
+        esrc = _text(rows[cols["event_source"]])
+        unmapped = esrc[esrc.notna() & ~esrc.isin(list(spec.evidence_classes))]
+        if len(unmapped):
+            report.error("undeclared_event_sources",
+                         f"event source(s) {dict(unmapped.value_counts())}"
+                         f" have no evidence class in {key}.evidence_classes",
+                         field=cols["event_source"], config_key=f"{key}.evidence_classes",
+                         n_rows=len(unmapped))
+    else:
+        esrc = pd.Series(pd.NA, index=rows.index, dtype="string")
     if not report.ok:
         raise DataValidationError(report.summary(), report=report)
 
@@ -189,7 +210,10 @@ def adapt_event_table(source: str | os.PathLike[str] | pd.DataFrame, spec: Event
     timed = ts != start
     types = etype.map(lambda t: spec.event_types[t])
     category = types.map(lambda t: t.category)
-    notes = _text(rows[cols["notes"]])
+    notes = (_text(rows[cols["notes"]]) if "notes" in cols
+             else pd.Series(pd.NA, index=rows.index, dtype="string"))
+    observer = (_text(rows[cols["observer"]]) if "observer" in cols
+                else pd.Series(pd.NA, index=rows.index, dtype="string"))
     rule = approximate_flags(notes, spec.approximate_date_patterns)
     frame = pd.DataFrame({
         "site_id": site, "event_id": ids, "event_table": spec.name,
@@ -200,9 +224,10 @@ def adapt_event_table(source: str | os.PathLike[str] | pd.DataFrame, spec: Event
         "analysis_role": category.map(lambda c: "management_event" if c == "management"
                                       else "overlap_only"),
         "event_source": esrc,
-        "evidence_class": esrc.map(lambda s: "unknown" if s is None or s is pd.NA
+        "evidence_class": esrc.map(lambda s: spec.evidence_class_default
+                                   if s is None or s is pd.NA
                                    else spec.evidence_classes[s]),
-        "observer": _text(rows[cols["observer"]]), "event_notes": notes,
+        "observer": observer, "event_notes": notes,
         "approximate": rule.notna(), "approximate_rule": rule,
     })
 
@@ -248,7 +273,7 @@ def adapt_event_table(source: str | os.PathLike[str] | pd.DataFrame, spec: Event
         report.warning("management_evidence_unknown", f"{len(unknown_mgmt)} management event(s) "
                        "have an unlabelled source (evidence unknown)", n_rows=len(unknown_mgmt))
     counts: dict[str, Any] = {
-        "n_events": len(frame), "n_rows_read": len(df),
+        "n_events": len(frame), "n_rows_read": n_rows_read,
         "n_excluded_station_not_declared": int((~mapped).sum()),
         "n_excluded_outside_station_record": int(outside.sum()),
         "by_category": {str(k): int(v) for k, v in frame["category"].value_counts().items()},

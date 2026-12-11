@@ -618,3 +618,36 @@ def test_config_rejects_duplicates_and_mismatched_bootstrap():
     d["diagnostics"] = [{**GOOD, "bootstrap": "bs2"}]
     with pytest.raises(ContractError, match="resamples metric set mset2"):
         config_from_dict(d)
+
+
+def test_diagnostics_with_external_covariate_table():
+    from etcompare.config import CovariateTableSpec, DiagnosticVariableSpec
+    from etcompare.diagnostics import diagnose_comparison, load_covariate_table
+
+    obs = station(**met())
+    c = build_cohort(obs, model_frames(obs), cspec(), footprint_sets=SETS)
+    cov_raw = pd.DataFrame({
+        "date": DATES.strftime("%Y-%m-%d"),
+        "weighted_ndvi": np.linspace(0.1, 0.9, len(DATES)),
+    })
+    cov_spec = CovariateTableSpec(
+        name="ndvi_daily", path=None, site_id=SITE, date_column="date",
+        day_definition="local_standard_time", units={"weighted_ndvi": "1"},
+    )
+    cov_df = load_covariate_table(cov_spec, source=cov_raw)
+    ds = DiagnosticsSpec(
+        diagnostics_id="cov_diag", metric_set="mset", metrics=("mbe", "mae"),
+        min_bin_days=10, calendar=(), closure=False, provenance_subsets=False,
+        variables={
+            "ndvi": DiagnosticVariableSpec(
+                name="ndvi", source="covariate", table="ndvi_daily", column="weighted_ndvi",
+                units="1", meaning="daily footprint-weighted Planet NDVI", status="verified",
+                edges=(0.0, 0.5, 1.0),
+            ),
+        },
+    )
+    res = diagnose_comparison(c, ds, mspec(), station_daily=obs,
+                              covariate_tables={"ndvi_daily": cov_df})
+    f = sel(res.conditional.frame, variable="ndvi", metric="mae", model="aaa")
+    assert set(f.loc[f["bin_index"] >= 0, "status"]) == {"ok"}
+    assert f["n_days"].sum() == len(DATES)

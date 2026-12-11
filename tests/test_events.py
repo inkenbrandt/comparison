@@ -343,3 +343,31 @@ def test_event_analysis_and_anomaly_sections():
         config_from_dict({**base, "anomalies": [{**an, "metric_set": "x"}]})
     with pytest.raises(ContractError, match="comparisons"):
         config_from_dict({**base, "anomalies": [{**an, "comparisons": ["c"]}]})
+
+
+def test_event_table_row_filter_and_optional_columns():
+    df = pd.DataFrame([
+        ("R1", SITE, "2024-06-15 10:00:00", "irrigation_event", "sprinkler"),
+        ("R2", SITE, "2024-06-16 00:00:00", "daily_evidence", "ignore me"),
+        ("R3", SITE, "2024-07-01 08:30:00", "precipitation_event", None),
+    ], columns=["record_id", "station_id", "record_time_anchor", "record_type", "notes"])
+    s = EventTableSpec(
+        name="precip_irr", path="pie.csv",
+        columns={"event_id": "record_id", "site": "station_id",
+                 "timestamp": "record_time_anchor", "event_type": "record_type", "notes": "notes"},
+        timestamp_format="%Y-%m-%d %H:%M:%S", timestamp_timezone="UTC-07:00",
+        day_rule="station_local_date", site_mapping={SITE: SITE},
+        site_windows={SITE: {"start": "2024-06-01", "end": "2024-12-31"}},
+        event_types={"irrigation_event": {"category": "management",
+                                          "management_kind": "irrigation"},
+                     "precipitation_event": {"category": "confounder"}},
+        evidence_classes={}, approximate_date_patterns=(),
+        row_filter={"record_type": ("irrigation_event", "precipitation_event")},
+        evidence_class_default="station_log",
+    )
+    res = adapt_event_table(df, s, stations=STATIONS)
+    assert list(res.frame["event_id"]) == ["R1", "R3"]
+    assert res.frame["observer"].isna().all()
+    assert res.frame["event_source"].isna().all()
+    assert set(res.frame["evidence_class"]) == {"station_log"}
+    assert any(r["reason_code"] == "filtered_out" for r in res.exclusions.records)
