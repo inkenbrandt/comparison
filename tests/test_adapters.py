@@ -192,3 +192,38 @@ def test_extracted_null_values_kept():
     r = adapt_extracted_table(df, EXSPEC, models=MODELS)
     assert r.frame["et_mm"].isna().sum() == 1
     assert "null_et" in r.report.codes("info")
+
+
+def test_extracted_processing_tags():
+    df = extracted_frame()
+    df["openet_file"] = df["openet_file"].str.replace(".tif", "_buffer400m_clip.tif", regex=False)
+    with pytest.raises(DataValidationError, match="unparseable_model_asset"):
+        adapt_extracted_table(df, EXSPEC, models=MODELS)
+    tagged = ExtractedTableSpec(**{**EXSPEC.__dict__, "processing_tags": ("buffer400m_clip",)})
+    r = adapt_extracted_table(df, tagged, models=MODELS)
+    assert r.report.ok and "model_asset_consistent" in r.report.codes()
+    assert r.frame["model_asset_id"].str.endswith("_buffer400m_clip").all()
+
+
+def test_station_allow_raw_only_and_provenance():
+    from etcompare.references import reference_values
+
+    raw_only_spec = StationTableSpec(
+        site_id="US-XXX", date_column="date", reference_columns={"et_raw": "ET"},
+        gap_flag_column="ET_gap", units={"ET": "mm/day"}, allow_raw_only=True,
+    )
+    df = pd.DataFrame([
+        ("2024-01-01", 2.0, False),
+        ("2024-01-02", NAN, True),
+        ("2024-01-03", 1.5, True),
+    ], columns=["date", "ET", "ET_gap"])
+    r = adapt_station_daily(df, raw_only_spec, STATION)
+    assert list(r.frame["reference_provenance"]) == [
+        "raw_only", "reference_missing", "inconsistent_flags",
+    ]
+    assert r.frame["et_corrected_mm"].isna().all()
+    assert r.attributes["inconsistent_flags_breakdown"] == {"raw=1_corr=0_gap=1": 1}
+    raw_ref = reference_values(r.table, "et_raw")
+    assert len(raw_ref) == 1 and raw_ref["observed_mm"].iloc[0] == 2.0
+    assert len(reference_values(r.table, "et_corrected_measured")) == 0
+    assert len(reference_values(r.table, "et_corrected_inclusive")) == 0

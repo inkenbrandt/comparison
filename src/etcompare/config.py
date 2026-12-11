@@ -501,6 +501,9 @@ class StationTableSpec:
     #: Daily reference ET (e.g. gridMET ETr) used by ``reference_et_fraction`` imputation;
     #: its unit must be declared in ``units``.
     reference_et_column: str | None = None
+    #: Allow omitting ``et_corrected`` in ``reference_columns`` (e.g. raw-only stations such as
+    #: US-UTB) and classify ``(raw present, corrected missing, gap False)`` as ``raw_only``.
+    allow_raw_only: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "reference_columns", _frozen_map(self.reference_columns))
@@ -520,7 +523,8 @@ class StationTableSpec:
                 f"unknown reference source(s) {sorted(unknown)}; expected "
                 f"{list(REFERENCE_VARIANT_SOURCES)}", config_key=f"{key}.reference_columns",
             )
-        for variant in REFERENCE_VARIANT_SOURCES:
+        required_variants = ("et_raw",) if self.allow_raw_only else REFERENCE_VARIANT_SOURCES
+        for variant in required_variants:
             if not self.reference_columns.get(variant):
                 raise ContractError(
                     f"reference variant '{variant}' has no source column", input=where,
@@ -529,7 +533,8 @@ class StationTableSpec:
         _require(self.gap_flag_column, input=where, field="gap_flag_column",
                  config_key=f"{key}.gap_flag_column")
         normalized = {}
-        for col in (*self.reference_columns.values(),
+        ref_cols = [c for c in self.reference_columns.values() if c]
+        for col in (*ref_cols,
                     *([self.reference_et_column] if self.reference_et_column else [])):
             normalized[col] = normalize_et_units(
                 self.units.get(col), input=where, field=col, config_key=f"{key}.units.{col}"
@@ -562,11 +567,18 @@ class ExtractedTableSpec:
     footprint_asset_column: str | None = None
     source_path_column: str | None = None
     weight_sum_tolerance: float = 1e-6
+    processing_tags: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "value_columns", _frozen_map(self.value_columns))
+        object.__setattr__(self, "processing_tags", tuple(self.processing_tags or ()))
         key = f"extracted_tables.{self.name}"
         where = str(self.path) if self.path else f"extracted table {self.name}"
+        for t in self.processing_tags:
+            if not re.fullmatch(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*", str(t)):
+                raise ContractError(f"{key}: processing tag {t!r} must be "
+                                    "underscore-separated letters and digits",
+                                    config_key=f"{key}.processing_tags")
         for f in ("site_column", "model_column", "date_column", "footprint_set_id",
                   "footprint_method"):
             _require(getattr(self, f), input=where, field=f, config_key=f"{key}.{f}")
@@ -4621,6 +4633,8 @@ def _config_from_dict(data: Mapping[str, Any], *, base_dir: Path | None,
             kw.setdefault(req, None)
         kw.setdefault("value_columns", {})
         kw.setdefault("units", {})
+        if "processing_tags" in kw:
+            kw["processing_tags"] = tuple(kw["processing_tags"] or ())
         extracted.append(ExtractedTableSpec(**kw))
 
     rasters = []

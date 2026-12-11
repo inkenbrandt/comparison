@@ -69,7 +69,8 @@ DATE_SEMANTICS: Final = "station_day_label"
 FRACTION: Final = "1"
 
 REFERENCE_PROVENANCE: Final = (
-    "corrected_from_raw", "corrected_filled", "reference_missing", "inconsistent_flags",
+    "corrected_from_raw", "corrected_filled", "raw_only", "reference_missing",
+    "inconsistent_flags",
 )
 DAY_ALIGNMENT: Final = ("declared", "unverified")
 PERIODS: Final = ("day", "month")

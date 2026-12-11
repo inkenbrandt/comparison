@@ -84,6 +84,7 @@ def _resolve(values: pd.Series, resolver: Any, what: str, where: str,
 def _check_model_files(
     df: pd.DataFrame, col: str, *, models: ModelRegistry, sites: SiteRegistry,
     report: ValidationReport, exclusions: ExclusionLog, keys: pd.Series,
+    processing_tags: tuple[str, ...] = (),
 ) -> pd.Series:
     """Parse model asset names; flag rows whose model/date/site disagree. Returns stems."""
     parsed: dict[str, Any] = {}
@@ -96,7 +97,8 @@ def _check_model_files(
         if name not in parsed:
             try:
                 parsed[name] = parse_openet_filename(PurePath(name).name, models=models,
-                                                     sites=sites)
+                                                     sites=sites,
+                                                     processing_tags=processing_tags)
             except FilenameParseError as exc:
                 parsed[name] = exc
         a = parsed[name]
@@ -240,7 +242,7 @@ def adapt_extracted_table(
     if spec.model_asset_column:
         model_stems = _check_model_files(df, spec.model_asset_column, models=models,
                                          sites=sites, report=report, exclusions=exclusions,
-                                         keys=keys)
+                                         keys=keys, processing_tags=spec.processing_tags)
     if spec.footprint_asset_column:
         _check_footprint_files(df, spec.footprint_asset_column, sites=sites, report=report,
                                exclusions=exclusions, keys=keys)

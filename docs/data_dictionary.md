@@ -94,7 +94,7 @@ Extra columns are allowed and kept.
 | `gap_filled` | bool |  | yes | Source gap flag for the corrected series |
 | `closure_factor` | float | 1 | yes | Energy-balance closure correction factor (optional column) |
 | `raw_available` | bool |  | no | et_raw_mm is non-null |
-| `reference_provenance` | string |  | no | Derived reference category (contract 4.3); one of `corrected_from_raw`, `corrected_filled`, `reference_missing`, `inconsistent_flags` |
+| `reference_provenance` | string |  | no | Derived reference category (contract 4.3); one of `corrected_from_raw`, `corrected_filled`, `raw_only`, `reference_missing`, `inconsistent_flags` |
 | `subdaily_valid_fraction` | float | 1 | yes | Fraction of subdaily records observed (optional column) |
 | `reference_et_mm` | float | mm d-1 | yes | Daily reference ET (declared column, e.g. gridMET ETr); used only to impute (optional column) |
 
@@ -206,7 +206,7 @@ Primary key: `comparison_id`, `cohort_id`, `site_id`, `date`, `model`, `referenc
 | `footprint_set_id` | string |  | key | Footprint set of the extraction (or 'none') |
 | `observed_mm` | float | mm d-1 | yes | Station reference ET |
 | `modeled_mm` | float | mm d-1 | yes | Model ET |
-| `reference_provenance` | string |  | no | Reference provenance; one of `corrected_from_raw`, `corrected_filled`, `reference_missing`, `inconsistent_flags` |
+| `reference_provenance` | string |  | no | Reference provenance; one of `corrected_from_raw`, `corrected_filled`, `raw_only`, `reference_missing`, `inconsistent_flags` |
 | `flags` | string |  | yes | ';'-joined row flags |
 
 ## cohort_membership
@@ -1196,7 +1196,7 @@ Primary key: `anomaly_id`, `comparison_id`, `cohort_id`, `site_id`, `date`, `mod
 | `status` | string |  | no | ok or baseline_unavailable; one of `ok`, `baseline_unavailable` |
 | `n_training_values` | int |  | yes | Values behind the baseline |
 | `n_training_years` | int |  | yes | Distinct training folds behind the climatology |
-| `reference_provenance` | string |  | yes | Reference provenance; one of `corrected_from_raw`, `corrected_filled`, `reference_missing`, `inconsistent_flags` |
+| `reference_provenance` | string |  | yes | Reference provenance; one of `corrected_from_raw`, `corrected_filled`, `raw_only`, `reference_missing`, `inconsistent_flags` |
 
 ## anomaly_metrics
 
@@ -1341,7 +1341,7 @@ Primary key: `ensemble_id`, `site_id`, `date`.
 | `site_id` | string |  | key | Station |
 | `date` | date |  | key | Station-day label |
 | `observed_mm` | float | mm d-1 | yes | Station reference ET of the declared variant |
-| `reference_provenance` | string |  | yes | Reference provenance (null: no reference); one of `corrected_from_raw`, `corrected_filled`, `reference_missing`, `inconsistent_flags` |
+| `reference_provenance` | string |  | yes | Reference provenance (null: no reference); one of `corrected_from_raw`, `corrected_filled`, `raw_only`, `reference_missing`, `inconsistent_flags` |
 | `n_members_declared` | int |  | no | Declared members |
 | `n_members_available` | int |  | no | Members with an extracted value |
 | `members_available` | string |  | yes | ';'-joined members with a value |
@@ -1370,7 +1370,7 @@ Primary key: `ensemble_id`, `scope`, `site_id`, `date`, `product`.
 | `product_kind` | string |  | no | official, mean, median or fitted; one of `official`, `mean`, `median`, `fitted` |
 | `value_mm` | float | mm d-1 | no | Product ET |
 | `observed_mm` | float | mm d-1 | yes | Station reference ET |
-| `reference_provenance` | string |  | yes | Reference provenance; one of `corrected_from_raw`, `corrected_filled`, `reference_missing`, `inconsistent_flags` |
+| `reference_provenance` | string |  | yes | Reference provenance; one of `corrected_from_raw`, `corrected_filled`, `raw_only`, `reference_missing`, `inconsistent_flags` |
 | `fold` | string |  | yes | Held-out fold of a fitted prediction |
 | `inference` | string |  | no | no_fitted_parameters or held_out; one of `no_fitted_parameters`, `held_out` |
 | `n_members_used` | int |  | yes | Members combined (null for the official product) |

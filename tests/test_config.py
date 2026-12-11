@@ -199,3 +199,19 @@ def test_footprint_set_temporal_weighting_vocabulary():
     with pytest.raises(ContractError, match="temporal_weighting"):
         FootprintSetSpec("S", "x", weighting_method="m", value_semantics="cell_contribution",
                          temporal_weighting="nldas")
+
+
+def test_station_table_allow_raw_only():
+    spec = station_table(reference_columns={"et_raw": "ET"}, units={"ET": "mm/day"},
+                         allow_raw_only=True)
+    assert dict(spec.reference_columns) == {"et_raw": "ET"}
+    assert dict(spec.units) == {"ET": ET_UNIT}
+    with pytest.raises(ContractError, match="reference variant 'et_raw' has no source"):
+        station_table(reference_columns={}, units={}, allow_raw_only=True)
+
+
+def test_extracted_processing_tags_validation():
+    ok = extracted(processing_tags=("buffer400m_clip",))
+    assert ok.processing_tags == ("buffer400m_clip",)
+    with pytest.raises(ContractError, match="processing tag"):
+        extracted(processing_tags=("bad-tag!",))

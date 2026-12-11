@@ -1,0 +1,146 @@
+# Local FLUX workspace configuration for C:/Users/Hutto/Documents/flux.
+# Covers all 11 station daily tables in database/daily_output/, all 9 pre-extracted
+# long tables in footprint_weighted_results/station_oet_*.parquet, all 10 rasterized
+# OpenET sites, and all 9 footprint sets with domain-capture CSVs.
+
+data_roots:
+  FLUX: "C:/Users/Hutto/Documents/flux"
+
+x-station: &station
+  timezone: "UTC-07:00"
+  day_definition: local_standard_time
+  interval_label: start
+stations:
+  US-CdM: {<<: *station, latitude: 37.524693, longitude: -109.745804, land_cover: WSA}
+  US-UTB: {<<: *station, latitude: 40.7847,   longitude: -113.8298}
+  US-UTD: {<<: *station, latitude: 38.1038,   longitude: -109.5952,   land_cover: CRO}
+  US-UTE: {<<: *station, latitude: 37.735287, longitude: -111.570816, land_cover: CRO}
+  US-UTG: {<<: *station, latitude: 39.018806, longitude: -110.162766, land_cover: CRO}
+  US-UTJ: {<<: *station, latitude: 37.281746, longitude: -109.53489,  land_cover: CRO}
+  US-UTL: {<<: *station, latitude: 40.187252, longitude: -109.65754}
+  US-UTM: {<<: *station, latitude: 38.58785,  longitude: -109.57749,  land_cover: WET}
+  US-UTV: {<<: *station, latitude: 40.12641,  longitude: -109.954735, land_cover: CRO}
+  US-UTW: {<<: *station, latitude: 39.445362, longitude: -110.72905,  land_cover: CRO}
+  US-UTZ: {<<: *station}
+
+x-scaling: &scaling {raster_scaling: declared, scale_factor: 1.0, add_offset: 0.0, nodata: -9999.0}
+products:
+  disalexi: {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0, <<: *scaling}
+  eemetric: {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0, <<: *scaling}
+  ensemble: {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0, <<: *scaling, is_ensemble: true}
+  geesebal: {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0, <<: *scaling}
+  ptjpl:    {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0, <<: *scaling}
+  sims:     {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0, <<: *scaling}
+  ssebop:   {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0, <<: *scaling}
+
+x-table: &table
+  date_column: date
+  date_format: "%Y-%m-%d"
+  reference_columns: {et_raw: ET, et_corrected: ET_corr}
+  gap_flag_column: ET_gap
+  closure_factor_column: ebc_cf
+  reference_et_column: gridMET_ETr
+  units: {ET: mm/day, ET_corr: mm/day, gridMET_ETr: mm/day}
+
+station_tables:
+  - {<<: *table, site_id: US-CdM, path: "${FLUX}/database/daily_output/US-CdM_daily.csv"}
+  - site_id: US-UTB
+    path: "${FLUX}/database/daily_output/US-UTB_daily.csv"
+    date_column: date
+    date_format: "%Y-%m-%d"
+    reference_columns: {et_raw: ET}
+    gap_flag_column: ET_gap
+    reference_et_column: gridMET_ETr
+    units: {ET: mm/day, gridMET_ETr: mm/day}
+    allow_raw_only: true
+  - {<<: *table, site_id: US-UTD, path: "${FLUX}/database/daily_output/US-UTD_daily.csv"}
+  - {<<: *table, site_id: US-UTE, path: "${FLUX}/database/daily_output/US-UTE_daily.csv"}
+  - {<<: *table, site_id: US-UTG, path: "${FLUX}/database/daily_output/US-UTG_daily.csv", allow_raw_only: true}
+  - {<<: *table, site_id: US-UTJ, path: "${FLUX}/database/daily_output/US-UTJ_daily.csv"}
+  - {<<: *table, site_id: US-UTL, path: "${FLUX}/database/daily_output/US-UTL_daily.csv"}
+  - {<<: *table, site_id: US-UTM, path: "${FLUX}/database/daily_output/US-UTM_daily.csv", allow_raw_only: true}
+  - {<<: *table, site_id: US-UTV, path: "${FLUX}/database/daily_output/US-UTV_daily.csv"}
+  - {<<: *table, site_id: US-UTW, path: "${FLUX}/database/daily_output/US-UTW_daily.csv"}
+  - {<<: *table, site_id: US-UTZ, path: "${FLUX}/database/daily_output/US-UTZ_daily.csv", allow_raw_only: true}
+
+x-oet-long: &oet_long
+  site_column: station_id
+  model_column: model
+  date_column: footprint_date
+  value_columns:
+    ET_fp_weighted: upstream_footprint_weighted
+    ET_mean_weighted: source_region_mean
+  units: {ET_fp_weighted: mm/day, ET_mean_weighted: mm/day}
+  footprint_method: production_nldas_eto_weighted_unverified
+  weight_sum_column: unity_check_weighted
+  retained_weight_column: valid_weight_fraction_weighted
+  retained_weight_denominator: normalized_truncated_footprint
+  model_asset_column: openet_file
+  footprint_asset_column: footprint_file_weighted
+  source_path_column: openet_path
+  processing_tags: [buffer400m_clip]
+
+extracted_tables:
+  - {<<: *oet_long, name: oet_cdm_weighted, footprint_set_id: US-CdM_production_etw, path: "${FLUX}/footprint_weighted_results/station_oet_US-CdM.parquet"}
+  - {<<: *oet_long, name: oet_utd_weighted, footprint_set_id: US-UTD_production_etw, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTD.parquet"}
+  - {<<: *oet_long, name: oet_ute_weighted, footprint_set_id: US-UTE_production_etw, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTE.parquet"}
+  - {<<: *oet_long, name: oet_utg_weighted, footprint_set_id: US-UTG_production_etw, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTG.parquet"}
+  - {<<: *oet_long, name: oet_utj_weighted, footprint_set_id: US-UTJ_production_etw, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTJ.parquet"}
+  - {<<: *oet_long, name: oet_utl_weighted, footprint_set_id: US-UTL_production_etw, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTL.parquet"}
+  - {<<: *oet_long, name: oet_utm_weighted, footprint_set_id: US-UTM_production_etw, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTM.parquet"}
+  - {<<: *oet_long, name: oet_utv_weighted, footprint_set_id: US-UTV_production_etw, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTV.parquet"}
+  - {<<: *oet_long, name: oet_utw_weighted, footprint_set_id: US-UTW_production_etw, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTW.parquet"}
+
+openet_rasters:
+  - root: "${FLUX}/OpenET_Daily_Tiffs"
+    processing_tags: [buffer400m_clip]
+    on_conflict: collapse_identical
+
+x-etw: &etw
+  layers: [etw]
+  weighting_method: production_nldas_eto_weighted_unverified
+  temporal_weighting: reference_et_weighted
+  value_semantics: normalized_cell_weight
+  domain_capture_column: et_weighted_coverage_pct
+x-mean: &mean
+  layers: [mean]
+  weighting_method: time_mean_unverified
+  temporal_weighting: time_mean
+  value_semantics: normalized_cell_weight
+  domain_capture_column: mean_coverage_pct
+
+footprint_sets:
+  - {<<: *etw,  set_id: US-CdM_production_etw,  root: "${FLUX}/footprints/US-CdM/weighted",     domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-CdM_daily_domain_results.csv"}
+  - {<<: *etw,  set_id: US-UTD_production_etw,  root: "${FLUX}/footprints/US-UTD/weighted",     domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTD_daily_domain_results.csv"}
+  - {<<: *etw,  set_id: US-UTE_production_etw,  root: "${FLUX}/footprints/US-UTE/weighted",     domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTE_daily_domain_results.csv"}
+  - {<<: *etw,  set_id: US-UTG_production_etw,  root: "${FLUX}/footprints/US-UTG/weighted",     domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTG_daily_domain_results.csv"}
+  - {<<: *etw,  set_id: US-UTJ_production_etw,  root: "${FLUX}/footprints/US-UTJ/weighted",     domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTJ_daily_domain_results.csv"}
+  - {<<: *etw,  set_id: US-UTL_production_etw,  root: "${FLUX}/footprints/US-UTL/weighted",     domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTL_daily_domain_results.csv"}
+  - {<<: *etw,  set_id: US-UTM_production_etw,  root: "${FLUX}/footprints/US-UTM/weighted",     domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTM_daily_domain_results.csv"}
+  - {<<: *etw,  set_id: US-UTV_production_etw,  root: "${FLUX}/footprints/US-UTV/weighted",     domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTV_daily_domain_results.csv"}
+  - {<<: *etw,  set_id: US-UTW_production_etw,  root: "${FLUX}/footprints/US-UTW/weighted",     domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTW_daily_domain_results.csv"}
+  - {<<: *mean, set_id: US-CdM_production_mean, root: "${FLUX}/footprints/US-CdM/non_weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-CdM_daily_domain_results.csv"}
+  - {<<: *mean, set_id: US-UTD_production_mean, root: "${FLUX}/footprints/US-UTD/non_weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTD_daily_domain_results.csv"}
+  - {<<: *mean, set_id: US-UTE_production_mean, root: "${FLUX}/footprints/US-UTE/non_weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTE_daily_domain_results.csv"}
+  - {<<: *mean, set_id: US-UTG_production_mean, root: "${FLUX}/footprints/US-UTG/non_weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTG_daily_domain_results.csv"}
+  - {<<: *mean, set_id: US-UTJ_production_mean, root: "${FLUX}/footprints/US-UTJ/non_weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTJ_daily_domain_results.csv"}
+  - {<<: *mean, set_id: US-UTL_production_mean, root: "${FLUX}/footprints/US-UTL/non_weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTL_daily_domain_results.csv"}
+  - {<<: *mean, set_id: US-UTM_production_mean, root: "${FLUX}/footprints/US-UTM/non_weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTM_daily_domain_results.csv"}
+  - {<<: *mean, set_id: US-UTV_production_mean, root: "${FLUX}/footprints/US-UTV/non_weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTV_daily_domain_results.csv"}
+  - {<<: *mean, set_id: US-UTW_production_mean, root: "${FLUX}/footprints/US-UTW/non_weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTW_daily_domain_results.csv"}
+
+cache:
+  raster_identity: stat
+
+processing:
+  keep_awake: true
+  io_attempts: 3
+  io_backoff_s: [1, 4]
+  stall_warning_s: 120
+  checkpoint: month
+  max_unreadable_fraction: 0.01
+
+report:
+  title: "Utah Flux Stations: Local Workspace"
+
+output_dir: ../outputs/flux_local

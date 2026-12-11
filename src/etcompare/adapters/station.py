@@ -101,17 +101,22 @@ def parse_flag(s: pd.Series, where: str, report: ValidationReport) -> pd.Series:
     return conv_vals.astype("boolean")
 
 
-def derive_provenance(raw: pd.Series, corrected: pd.Series, gap: pd.Series) -> pd.Series:
+def derive_provenance(
+    raw: pd.Series, corrected: pd.Series, gap: pd.Series, *, allow_raw_only: bool = False
+) -> pd.Series:
     """Reference provenance from non-null values and the gap flag (contract 4.3)."""
     has_raw = raw.notna().to_numpy()
     has_corr = corrected.notna().to_numpy()
     gap_true = gap.eq(True).fillna(False).to_numpy(dtype=bool)
     gap_false = gap.eq(False).fillna(False).to_numpy(dtype=bool)
-    out = np.select(
-        [has_raw & has_corr & gap_false, ~has_raw & has_corr & gap_true, ~has_raw & ~has_corr],
-        ["corrected_from_raw", "corrected_filled", "reference_missing"],
-        default="inconsistent_flags",
-    )
+    conds = [has_raw & has_corr & gap_false, ~has_raw & has_corr & gap_true]
+    choices = ["corrected_from_raw", "corrected_filled"]
+    if allow_raw_only:
+        conds.append(has_raw & ~has_corr & gap_false)
+        choices.append("raw_only")
+    conds.append(~has_raw & ~has_corr)
+    choices.append("reference_missing")
+    out = np.select(conds, choices, default="inconsistent_flags")
     return pd.Series(out, index=raw.index, dtype="string")
 
 
@@ -140,8 +145,11 @@ def adapt_station_daily(
     report = ValidationReport(where)
     exclusions = ExclusionLog()
 
-    raw_col, corr_col = spec.reference_columns["et_raw"], spec.reference_columns["et_corrected"]
-    needed = [spec.date_column, raw_col, corr_col, spec.gap_flag_column]
+    raw_col = spec.reference_columns["et_raw"]
+    corr_col = spec.reference_columns.get("et_corrected")
+    needed = [spec.date_column, raw_col, spec.gap_flag_column]
+    if corr_col:
+        needed.append(corr_col)
     if spec.closure_factor_column:
         needed.append(spec.closure_factor_column)
     missing = [c for c in needed if c not in df.columns]
@@ -151,7 +159,8 @@ def adapt_station_daily(
 
     dates = parse_dates(df[spec.date_column], spec.date_format, spec.date_column, report)
     raw = parse_numeric(df[raw_col], raw_col, report)
-    corr = parse_numeric(df[corr_col], corr_col, report)
+    corr = (parse_numeric(df[corr_col], corr_col, report)
+            if corr_col else pd.Series(np.nan, index=df.index, dtype="float64"))
     gap = parse_flag(df[spec.gap_flag_column], spec.gap_flag_column, report)
     cf = (parse_numeric(df[spec.closure_factor_column], spec.closure_factor_column, report)
           if spec.closure_factor_column else None)
@@ -162,14 +171,23 @@ def adapt_station_daily(
     if not report.ok:
         raise DataValidationError(report.summary(), report=report)
 
-    prov = derive_provenance(raw, corr, gap)
+    prov = derive_provenance(raw, corr, gap, allow_raw_only=spec.allow_raw_only)
     counts = {k: int((prov == k).sum()) for k in REFERENCE_PROVENANCE}
     report.info("reference_provenance", f"provenance counts {counts}")
     n_inc = counts["inconsistent_flags"]
+    inc_breakdown: dict[str, int] = {}
     if n_inc:
+        inc_mask = prov == "inconsistent_flags"
+        for hr, hc, gt in zip(
+            raw[inc_mask].notna(), corr[inc_mask].notna(),
+            gap[inc_mask].eq(True).fillna(False), strict=True,
+        ):
+            label = f"raw={int(hr)}_corr={int(hc)}_gap={int(gt)}"
+            inc_breakdown[label] = inc_breakdown.get(label, 0) + 1
         report.warning("inconsistent_flags", f"{n_inc} row(s) have value/flag combinations "
-                       "outside the contract; retained as inconsistent_flags", n_rows=n_inc)
-        for d in dates[prov == "inconsistent_flags"]:
+                       f"outside the contract ({inc_breakdown}); retained as inconsistent_flags",
+                       n_rows=n_inc)
+        for d in dates[inc_mask]:
             exclusions.add(STAGE, format_key(site_id=spec.site_id, date=d), "inconsistent_flags",
                            detail="not usable as a reference until resolved")
     gap_no_fill = int((gap.eq(True).fillna(False) & corr.isna()).sum())
@@ -177,13 +195,14 @@ def adapt_station_daily(
         report.warning("gap_flag_without_fill", f"{gap_no_fill} row(s) flagged as gap-filled "
                        "with no corrected value", n_rows=gap_no_fill)
 
-    for col, s in ((raw_col, raw), (corr_col, corr)):
+    et_cols = [(raw_col, raw)] + ([(corr_col, corr)] if corr_col else [])
+    for col, s in et_cols:
         neg = int((s < 0).sum())
         if neg:
             report.info("negative_et", f"{col}: {neg} negative value(s) retained (no clipping)",
                         n_rows=neg)
 
-    if cf is not None:
+    if cf is not None and corr_col:
         m = (prov == "corrected_from_raw") & cf.notna()
         ok = np.isclose(corr[m], raw[m] * cf[m], rtol=closure_rtol, atol=0)
         n_ok, n_m = int(ok.sum()), int(m.sum())
@@ -223,6 +242,7 @@ def adapt_station_daily(
         "source": where, "source_sha256": sha,
         "station": to_plain(station), "mapping": to_plain(spec),
         "declared_units": dict(spec.units), "reference_provenance_counts": counts,
+        "inconsistent_flags_breakdown": inc_breakdown,
         "source_column_prefix": SOURCE_PREFIX,
     }
     table = CanonicalTable.build(frame, STATION_DAILY, attributes, source=where)
