@@ -152,10 +152,9 @@ ensembles:
       US-UTM: US-UTM_nldas_eto_20261019
       US-UTV: US-UTV_nldas_eto_20261018
       US-UTW: US-UTW_nldas_eto_20261018
-      US-CdM: US-CdM_nldas_eto_20261018
     sources: [utd_nldas_clip, ute_nldas_clip, utg_nldas_clip, utj_nldas_clip,
-              utm_nldas_clip, utv_nldas_clip, utw_nldas_clip, cdm_nldas_clip]
-    sites: [US-UTD, US-UTE, US-UTG, US-UTJ, US-UTM, US-UTV, US-UTW, US-CdM]
+              utm_nldas_clip, utv_nldas_clip, utw_nldas_clip]
+    sites: [US-UTD, US-UTE, US-UTG, US-UTJ, US-UTM, US-UTV, US-UTW]
     missing_member_policy: require_all
     combinations: [mean, median]
     metric_set: utah_metrics

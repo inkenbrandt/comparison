@@ -298,7 +298,8 @@ def discover_openet_zarr_rows(
     products: Mapping[str, ProductSpec] | None = None,
     variable: str = "et",
 ) -> list[dict[str, Any]]:
-    """List OpenET manifest rows for a station Zarr store or a directory of ``<site>.zarr`` stores."""
+    """List OpenET manifest rows for one station Zarr store or a directory of ``<site>.zarr``
+    stores."""
     store = Path(store_path)
     if not store.is_dir():
         raise ContractError(f"OpenET Zarr store {store} is not a directory")
