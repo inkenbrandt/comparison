@@ -828,23 +828,20 @@ def read_layer_asset(layer: LandscapeLayerSpec, asset_index: int, *, x: float, y
     declared nodata (D-026); otherwise :class:`ContractError`. ``half_width_m`` is the
     half-size of the window in metres of a projected layer CRS.
     """
-    rasterio = require("rasterio", "Reading landscape layers")
-    windows = require("rasterio.windows", "Reading landscape layers")
+    from etcompare.io.zarr_rasters import is_zarr_uri, read_zarr_header, read_zarr_raw_window
+    from etcompare.spatial import Window
+
     a = layer.assets[asset_index]
-    with rasterio.open(a.path) as ds:
-        if ds.crs is None:
-            raise GridError(f"layer raster {a.path} has no CRS")
-        header = ds.crs.to_wkt()
-        if not same_crs(layer.crs, header):
+    if is_zarr_uri(a.path):
+        grid, hdr, _sc, _off, _dt = read_zarr_header(a.path)
+        if not same_crs(layer.crs, grid.crs):
             raise ContractError(f"{a.path}: header CRS differs from the declared CRS {layer.crs}",
                                 config_key=f"representativeness.layers.{layer.layer_id}.crs")
-        hdr = ds.nodata
         if hdr is not None and not (math.isnan(hdr) and math.isnan(layer.nodata)) \
                 and hdr != layer.nodata:
             raise ContractError(f"{a.path}: header nodata {hdr} differs from declared nodata "
                                 f"{layer.nodata}",
                                 config_key=f"representativeness.layers.{layer.layer_id}.nodata")
-        grid = Grid.from_affine(ds.crs, ds.transform, ds.width, ds.height)
         tx, ty = transform_coords(np.array([x]), np.array([y]), xy_crs, grid.crs)  # type: ignore[arg-type]
         row, col = (float(v) for v in grid.rowcol(float(tx[0]), float(ty[0])))
         step = math.sqrt(grid.cell_area)
@@ -853,7 +850,40 @@ def read_layer_asset(layer: LandscapeLayerSpec, asset_index: int, *, x: float, y
         c0, c1 = max(int(col) - h, 0), min(int(col) + h + 1, grid.width)
         if r1 <= r0 or c1 <= c0:
             raise GridError(f"{a.path}: the station lies outside the layer raster")
-        raw = ds.read(1, window=windows.Window(c0, r0, c1 - c0, r1 - r0)).astype("float64")
+        raw, *_ = read_zarr_raw_window(
+            a.path, window=Window(row_off=r0, col_off=c0, height=r1 - r0, width=c1 - c0),
+            expect_grid=grid)
+        label = str(a.path)
+    else:
+        rasterio = require("rasterio", "Reading landscape layers")
+        windows = require("rasterio.windows", "Reading landscape layers")
+        with rasterio.open(a.path) as ds:
+            if ds.crs is None:
+                raise GridError(f"layer raster {a.path} has no CRS")
+            header = ds.crs.to_wkt()
+            if not same_crs(layer.crs, header):
+                raise ContractError(
+                    f"{a.path}: header CRS differs from the declared CRS {layer.crs}",
+                    config_key=f"representativeness.layers.{layer.layer_id}.crs",
+                )
+            hdr = ds.nodata
+            if hdr is not None and not (math.isnan(hdr) and math.isnan(layer.nodata)) \
+                    and hdr != layer.nodata:
+                raise ContractError(
+                    f"{a.path}: header nodata {hdr} differs from declared nodata {layer.nodata}",
+                    config_key=f"representativeness.layers.{layer.layer_id}.nodata",
+                )
+            grid = Grid.from_affine(ds.crs, ds.transform, ds.width, ds.height)
+            tx, ty = transform_coords(np.array([x]), np.array([y]), xy_crs, grid.crs)  # type: ignore[arg-type]
+            row, col = (float(v) for v in grid.rowcol(float(tx[0]), float(ty[0])))
+            step = math.sqrt(grid.cell_area)
+            h = int(math.ceil(half_width_m / step)) + 2
+            r0, r1 = max(int(row) - h, 0), min(int(row) + h + 1, grid.height)
+            c0, c1 = max(int(col) - h, 0), min(int(col) + h + 1, grid.width)
+            if r1 <= r0 or c1 <= c0:
+                raise GridError(f"{a.path}: the station lies outside the layer raster")
+            raw = ds.read(1, window=windows.Window(c0, r0, c1 - c0, r1 - r0)).astype("float64")
+        label = os.path.basename(str(a.path))
     sub = grid.window(r0, c0, r1 - r0, c1 - c0)
     if layer.kind == "continuous":
         missing = ~np.isfinite(raw)
@@ -862,5 +892,5 @@ def read_layer_asset(layer: LandscapeLayerSpec, asset_index: int, *, x: float, y
         raw = raw * float(layer.scale_factor) + float(layer.add_offset)  # type: ignore[arg-type]
         raw[missing] = np.nan
     start, end = a.period
-    return LayerAsset(layer.layer_id, asset_index, os.path.basename(str(a.path)), sub, raw,
+    return LayerAsset(layer.layer_id, asset_index, label, sub, raw,
                       pd.Timestamp(start), pd.Timestamp(end), a.vintage)

@@ -1,0 +1,452 @@
+# Full FLUX workspace comparison analysis for C:/Users/Hutto/Documents/flux.
+# Uses all 11 station daily tables (database/daily_output/*_daily.csv),
+# all 9 pre-extracted long tables (footprint_weighted_results/station_oet_*.parquet),
+# the 8-site audited recalculated weighted+unweighted table (openet_recalculated/),
+# daily weighted Planet NDVI covariates, and station/irrigation event logs.
+
+data_roots:
+  FLUX: "C:/Users/Hutto/Documents/flux"
+
+x-station: &station
+  timezone: "UTC-07:00"
+  day_definition: local_standard_time
+  interval_label: start
+stations:
+  US-CdM: {<<: *station, latitude: 37.524693, longitude: -109.745804, land_cover: WSA}
+  US-UTB: {<<: *station, latitude: 40.7847,   longitude: -113.8298}
+  US-UTD: {<<: *station, latitude: 38.1038,   longitude: -109.5952,   land_cover: CRO}
+  US-UTE: {<<: *station, latitude: 37.735287, longitude: -111.570816, land_cover: CRO}
+  US-UTG: {<<: *station, latitude: 39.018806, longitude: -110.162766, land_cover: CRO}
+  US-UTJ: {<<: *station, latitude: 37.281746, longitude: -109.53489,  land_cover: CRO}
+  US-UTL: {<<: *station, latitude: 40.187252, longitude: -109.65754}
+  US-UTM: {<<: *station, latitude: 38.58785,  longitude: -109.57749,  land_cover: WET}
+  US-UTV: {<<: *station, latitude: 40.12641,  longitude: -109.954735, land_cover: CRO}
+  US-UTW: {<<: *station, latitude: 39.445362, longitude: -110.72905,  land_cover: CRO}
+  US-UTZ: {<<: *station}
+
+products:
+  disalexi: {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0}
+  eemetric: {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0}
+  ensemble: {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0, is_ensemble: true}
+  geesebal: {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0}
+  ptjpl:    {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0}
+  sims:     {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0}
+  ssebop:   {units: mm/day, day_definition: unknown, temporal_support: interpolated_daily, version: v2.0}
+
+x-table: &table
+  date_column: date
+  date_format: "%Y-%m-%d"
+  reference_columns: {et_raw: ET, et_corrected: ET_corr}
+  gap_flag_column: ET_gap
+  closure_factor_column: ebc_cf
+  reference_et_column: gridMET_ETr
+  units: {ET: mm/day, ET_corr: mm/day, gridMET_ETr: mm/day}
+
+station_tables:
+  - {<<: *table, site_id: US-CdM, path: "${FLUX}/database/daily_output/US-CdM_daily.csv"}
+  - site_id: US-UTB
+    path: "${FLUX}/database/daily_output/US-UTB_daily.csv"
+    date_column: date
+    date_format: "%Y-%m-%d"
+    reference_columns: {et_raw: ET}
+    gap_flag_column: ET_gap
+    reference_et_column: gridMET_ETr
+    units: {ET: mm/day, gridMET_ETr: mm/day}
+    allow_raw_only: true
+  - {<<: *table, site_id: US-UTD, path: "${FLUX}/database/daily_output/US-UTD_daily.csv"}
+  - {<<: *table, site_id: US-UTE, path: "${FLUX}/database/daily_output/US-UTE_daily.csv"}
+  - {<<: *table, site_id: US-UTG, path: "${FLUX}/database/daily_output/US-UTG_daily.csv", allow_raw_only: true}
+  - {<<: *table, site_id: US-UTJ, path: "${FLUX}/database/daily_output/US-UTJ_daily.csv"}
+  - {<<: *table, site_id: US-UTL, path: "${FLUX}/database/daily_output/US-UTL_daily.csv"}
+  - {<<: *table, site_id: US-UTM, path: "${FLUX}/database/daily_output/US-UTM_daily.csv", allow_raw_only: true}
+  - {<<: *table, site_id: US-UTV, path: "${FLUX}/database/daily_output/US-UTV_daily.csv"}
+  - {<<: *table, site_id: US-UTW, path: "${FLUX}/database/daily_output/US-UTW_daily.csv"}
+  - {<<: *table, site_id: US-UTZ, path: "${FLUX}/database/daily_output/US-UTZ_daily.csv", allow_raw_only: true}
+
+x-oet-long: &oet_long
+  site_column: station_id
+  model_column: model
+  date_column: footprint_date
+  value_columns:
+    ET_fp_weighted: upstream_footprint_weighted
+    ET_mean_weighted: source_region_mean
+  units: {ET_fp_weighted: mm/day, ET_mean_weighted: mm/day}
+  footprint_set_id: production_etw
+  footprint_method: production_nldas_eto_weighted_unverified
+  weight_sum_column: unity_check_weighted
+  retained_weight_column: valid_weight_fraction_weighted
+  retained_weight_denominator: normalized_truncated_footprint
+  model_asset_column: openet_file
+  footprint_asset_column: footprint_file_weighted
+  source_path_column: openet_path
+  processing_tags: [buffer400m_clip]
+
+extracted_tables:
+  - {<<: *oet_long, name: oet_cdm, path: "${FLUX}/footprint_weighted_results/station_oet_US-CdM.parquet"}
+  - {<<: *oet_long, name: oet_utd, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTD.parquet"}
+  - {<<: *oet_long, name: oet_ute, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTE.parquet"}
+  - {<<: *oet_long, name: oet_utg, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTG.parquet"}
+  - {<<: *oet_long, name: oet_utj, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTJ.parquet"}
+  - {<<: *oet_long, name: oet_utl, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTL.parquet"}
+  - {<<: *oet_long, name: oet_utm, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTM.parquet"}
+  - {<<: *oet_long, name: oet_utv, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTV.parquet"}
+  - {<<: *oet_long, name: oet_utw, path: "${FLUX}/footprint_weighted_results/station_oet_US-UTW.parquet"}
+  # Audited 8-site recalculated table (weighted & unweighted footprints)
+  - name: recalc_weighted
+    path: "${FLUX}/footprint_weighted_results/openet_recalculated/combined_stationdata_ndvi_recalculated.parquet"
+    site_column: station_id
+    model_column: model
+    date_column: footprint_date
+    value_columns: {ET_fp_weighted: upstream_fp_weighted}
+    units: {ET_fp_weighted: mm/day}
+    footprint_set_id: recalc_etw
+    footprint_method: production_nldas_eto_weighted_recalculated
+    weight_sum_column: unity_check_weighted
+    retained_weight_column: valid_weight_fraction_weighted
+    retained_weight_denominator: normalized_truncated_footprint
+    model_asset_column: openet_file
+    footprint_asset_column: footprint_file_weighted
+    source_path_column: openet_path
+    processing_tags: [buffer400m_clip]
+  - name: recalc_unweighted
+    path: "${FLUX}/footprint_weighted_results/openet_recalculated/combined_stationdata_ndvi_recalculated.parquet"
+    site_column: station_id
+    model_column: model
+    date_column: footprint_date
+    value_columns: {ET_fp_unweighted: upstream_fp_unweighted}
+    units: {ET_fp_unweighted: mm/day}
+    footprint_set_id: recalc_mean
+    footprint_method: production_time_mean_recalculated
+    weight_sum_column: unity_check_unweighted
+    retained_weight_column: valid_weight_fraction_unweighted
+    retained_weight_denominator: normalized_truncated_footprint
+    model_asset_column: openet_file
+    footprint_asset_column: footprint_file_unweighted
+    source_path_column: openet_path
+    processing_tags: [buffer400m_clip]
+
+x-all-models: &all_models [disalexi, eemetric, ensemble, geesebal, ptjpl, sims, ssebop]
+x-all-sources: &all_sources [oet_cdm, oet_utd, oet_ute, oet_utg, oet_utj, oet_utl, oet_utm, oet_utv, oet_utw]
+x-nine-sites: &nine_sites [US-CdM, US-UTD, US-UTE, US-UTG, US-UTJ, US-UTL, US-UTM, US-UTV, US-UTW]
+x-eight-sites: &eight_sites [US-CdM, US-UTD, US-UTE, US-UTG, US-UTJ, US-UTM, US-UTV, US-UTW]
+x-prod-side: &prod_side {extraction_method: upstream_footprint_weighted, footprint_set_id: production_etw}
+
+comparisons:
+  - comparison_id: flux_rank_measured
+    kind: common_date
+    models: *all_models
+    sites: *nine_sites
+    reference_variants: [et_corrected_measured]
+    sides: [*prod_side]
+    sources: *all_sources
+  - comparison_id: flux_rank_inclusive
+    kind: common_date
+    models: *all_models
+    sites: *nine_sites
+    reference_variants: [et_corrected_inclusive]
+    sides: [*prod_side]
+    sources: *all_sources
+  - comparison_id: flux_closure_sensitivity
+    kind: paired_reference
+    common_models: true
+    models: *all_models
+    sites: *nine_sites
+    reference_variants: [et_raw, et_corrected_measured]
+    sides: [*prod_side]
+    sources: *all_sources
+  - comparison_id: flux_coverage
+    kind: model_available
+    models: *all_models
+    sites: *nine_sites
+    reference_variants: [et_corrected_inclusive]
+    sides: [*prod_side]
+    sources: *all_sources
+  - comparison_id: flux_weighted_vs_unweighted
+    kind: paired_method
+    models: *all_models
+    sites: *eight_sites
+    reference_variants: [et_corrected_measured]
+    sides:
+      - {extraction_method: upstream_fp_weighted, footprint_set_id: recalc_etw}
+      - {extraction_method: upstream_fp_unweighted, footprint_set_id: recalc_mean}
+    sources: [recalc_weighted, recalc_unweighted]
+
+period_aggregations:
+  - aggregation_id: flux_periods
+    periods: [month, year, water_year]
+    water_year_start_month: 10
+    estimation_method: reference_et_fraction
+    estimation_max_gap_days: 14
+    estimation_min_completeness: 0.5
+
+metric_sets:
+  - metric_set_id: flux_metrics
+    metrics: [mbe, mae, rmse, bias_corrected_rmse, percent_bias, nrmse_mean, nrmse_mean_percent,
+              pearson_r, pearson_r_squared, ols_slope, ols_intercept,
+              deming_slope, deming_intercept, nse, kge_2009]
+    deming_error_ratio: 1.0
+    daily_tolerance: {mean: 0.01, std: 0.001}
+    period_tolerance: {mean: 0.1, std: 0.01}
+    period_aggregations: [flux_periods]
+    period_products: [partial_sum, complete_total, estimated_total]
+    cumulative_error: true
+
+bootstrap:
+  - bootstrap_id: flux_block_bootstrap
+    metric_set: flux_metrics
+    block_lengths: [7, 14, 28]
+    period_block_lengths: [1]
+    seed: 20261211
+    n_replicates: 1000
+    confidence_level: 0.95
+    interval_methods: [percentile]
+    min_blocks: 10
+    min_valid_fraction: 0.9
+    segment_boundary: water_year
+    water_year_start_month: 10
+    acf_max_lag: 28
+    contrasts: true
+
+rankings:
+  - ranking_id: flux_model_ranking
+    metric_set: flux_metrics
+    bootstrap: flux_block_bootstrap
+    metrics:
+      mae: lower
+      rmse: lower
+      nrmse_mean: lower
+      pearson_r: higher
+      pearson_r_squared: higher
+      nse: higher
+      kge_2009: higher
+      mbe: closest_to_zero
+      percent_bias: closest_to_zero
+    equivalence_margins: {}
+    network_summaries: [equal_site_mean, observation_weighted_mean,
+                        sqrt_observation_weighted_mean, pooled_rmse]
+    formal_tests: false
+    year_subsets: true
+    comparisons: [flux_rank_measured, flux_rank_inclusive]
+
+covariate_tables:
+  - name: all_sites_ndvi
+    path: ../outputs/flux_full/all_sites_daily_weighted_ndvi.csv
+    site_column: station_id
+    date_column: date
+    day_definition: local_standard_time
+    units: {weighted_ndvi: "1"}
+
+diagnostics:
+  - diagnostics_id: flux_diagnostics
+    metric_set: flux_metrics
+    metrics: [mbe, mae, rmse]
+    min_bin_days: 20
+    bootstrap: flux_block_bootstrap
+    calendar: [season, month]
+    gap_filled_fraction_edges: [0, 0.25, 0.5, 0.75, 1]
+    provenance_subsets: true
+    closure: true
+    closure_metadata: [ebr, ebr_corr, ebr_5day_clim]
+    sensible_heat_variable: h_daily
+    net_radiation_variable: rn_daily
+    wind_direction_variable: null
+    comparisons: [flux_rank_measured, flux_rank_inclusive, flux_closure_sensitivity]
+    variables:
+      eto_gridmet:
+        source: station
+        column: src_gridMET_ETo
+        units: mm/day
+        meaning: gridMET grass reference ET (daily)
+        status: verified
+        edges: [0, 2, 4, 6, 8, .inf]
+      vpd:
+        source: station
+        column: src_vpd
+        units: kPa
+        meaning: daily vapour pressure deficit at the station
+        status: verified
+        edges: [0, 0.5, 1.0, 1.5, 2.0, 2.5, .inf]
+      wind_speed:
+        source: station
+        column: src_ws_1_1_1
+        units: m s-1
+        meaning: daily mean wind speed at the station
+        status: verified
+        edges: [0, 1.0, 1.5, 2.0, 3.0, .inf]
+      h_daily:
+        source: station
+        column: src_h_1_1_1
+        units: W m-2
+        meaning: daily-mean sensible heat flux (not daytime)
+        status: verified
+        edges: [-.inf, 0, 25, 50, .inf]
+      rn_daily:
+        source: station
+        column: src_netrad_1_1_1_final
+        units: W m-2
+        meaning: daily-mean net radiation
+        status: verified
+      ebr_corr:
+        source: station
+        column: src_ebr_corr
+        units: "1"
+        meaning: energy-balance ratio used for correction
+        status: verified
+        edges: [0, 0.7, 0.8, 0.9, .inf]
+        measured_days_only: true
+      ebr:
+        source: station
+        column: src_ebr
+        units: "1"
+        meaning: daily energy-balance ratio before smoothing
+        status: provisional
+      ebr_5day_clim:
+        source: station
+        column: src_ebr_5day_clim
+        units: "1"
+        meaning: 5-day climatology energy-balance ratio fallback
+        status: provisional
+      retained_frac:
+        source: extraction
+        column: fp_weight_retained_frac
+        units: "1"
+        meaning: footprint weight retained after model nodata
+        status: verified
+        edges: [0, 0.8, 0.9, 0.99, .inf]
+      weighted_ndvi:
+        source: covariate
+        table: all_sites_ndvi
+        column: weighted_ndvi
+        units: "1"
+        meaning: daily footprint-weighted Planet NDVI
+        status: verified
+        edges: [0, 0.25, 0.5, 0.75, 1.0]
+
+event_tables:
+  - name: utah_eddy_events
+    path: "${FLUX}/database/eddy_events_202610180951.csv"
+    columns:
+      event_id: event_id
+      site: stationid
+      timestamp: event_date
+      event_type: event_type
+      event_source: event_source
+      observer: observer
+      notes: event_notes
+    timestamp_format: "%Y-%m-%d %H:%M:%S.%f"
+    timestamp_timezone: "UTC-07:00"
+    day_rule: station_local_date
+    site_mapping:
+      US-CdM: US-CdM
+      US-UTD: US-UTD
+      US-UTE: US-UTE
+      US-UTG: US-UTG
+      US-UTJ: US-UTJ
+      US-UTL: US-UTL
+      US-UTM: US-UTM
+      US-UTV: US-UTV
+      US-UTW: US-UTW
+    site_windows:
+      US-CdM: {start: "2023-10-24", end: "2025-10-09"}
+      US-UTD: {start: "2023-05-24", end: "2025-10-22"}
+      US-UTE: {start: "2024-06-18", end: "2025-10-09"}
+      US-UTG: {start: "2025-03-24", end: "2025-10-10"}
+      US-UTJ: {start: "2024-06-05", end: "2025-10-09"}
+      US-UTL: {start: "2024-11-04", end: "2025-10-10"}
+      US-UTM: {start: "2022-10-19", end: "2025-10-09"}
+      US-UTV: {start: "2023-09-27", end: "2025-10-14"}
+      US-UTW: {start: "2021-03-10", end: "2025-10-10"}
+    event_types:
+      cutting: {category: management, management_kind: cutting}
+      pivot irrigation: {category: management, management_kind: irrigation}
+      planting: {category: management, management_kind: planting}
+      station visit: {category: instrument}
+      program update: {category: instrument}
+      precipitation: {category: confounder}
+      clouds: {category: confounder}
+      snow: {category: confounder}
+    evidence_classes:
+      camera: photo_observation
+      Planet imagery: remote_sensing_inference
+      Sentinel NDVI: remote_sensing_inference
+      soil moisture: station_log
+      eddy: station_log
+      met: station_log
+      both: station_log
+    approximate_date_patterns:
+      - '\bdate\s+(?:is\s+)?approximate\b'
+      - '\bapproximate\s+date\b'
+  - name: precip_irr_events
+    path: "${FLUX}/Precip_Irr_Events/all_stations_standardized.csv"
+    columns:
+      event_id: record_id
+      site: station_id
+      timestamp: record_time_anchor
+      event_type: record_type
+      notes: notes
+    timestamp_format: "%Y-%m-%d %H:%M:%S"
+    timestamp_timezone: "UTC-07:00"
+    day_rule: station_local_date
+    site_mapping:
+      US-UTD: US-UTD
+      US-UTE: US-UTE
+      US-UTJ: US-UTJ
+      US-UTL: US-UTL
+      US-UTV: US-UTV
+      US-UTW: US-UTW
+    site_windows:
+      US-UTD: {start: "2023-05-24", end: "2025-10-22"}
+      US-UTE: {start: "2024-06-18", end: "2025-10-09"}
+      US-UTJ: {start: "2024-06-05", end: "2025-10-09"}
+      US-UTL: {start: "2024-11-04", end: "2025-10-10"}
+      US-UTV: {start: "2023-09-27", end: "2025-10-14"}
+      US-UTW: {start: "2021-03-10", end: "2025-10-10"}
+    event_types:
+      irrigation_event: {category: management, management_kind: irrigation}
+      precipitation_event: {category: confounder}
+    evidence_classes: {}
+    approximate_date_patterns: []
+    row_filter:
+      record_type: [irrigation_event, precipitation_event]
+    evidence_class_default: station_log
+
+event_analyses:
+  - event_analysis_id: utah_cutting_response
+    event_table: utah_eddy_events
+    management_kinds: [cutting]
+    pre_days: 7
+    post_offset_days: 1
+    post_days: 7
+    min_window_completeness: 0.7
+    baseline_min_mm: 0.5
+    recovery_fraction: 0.9
+    recovery_max_days: 28
+    recovery_smoothing_days: 3
+    approximate_policy: flag
+    weather_variables:
+      reference_et: {column: src_gridMET_ETr, units: mm/day, aggregation: mean,
+                     meaning: "gridMET alfalfa reference ET"}
+      precipitation: {column: src_gridMET_prcp, units: mm, aggregation: sum,
+                      meaning: "gridMET precipitation"}
+    normalize_by: reference_et
+    comparisons: [flux_rank_measured, flux_rank_inclusive]
+  - event_analysis_id: utah_irrigation_response
+    event_table: precip_irr_events
+    management_kinds: [irrigation]
+    pre_days: 3
+    post_offset_days: 0
+    post_days: 5
+    min_window_completeness: 0.6
+    baseline_min_mm: 0.5
+    recovery_fraction: 0.9
+    recovery_max_days: 14
+    recovery_smoothing_days: 3
+    approximate_policy: flag
+    comparisons: [flux_rank_measured, flux_rank_inclusive]
+
+report:
+  title: "Utah Flux Network: Full OpenET Model Comparison (9–11 Sites)"
+  formats: [markdown, html]
+  figure_formats: [png]
+
+output_dir: ../outputs/flux_full

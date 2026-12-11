@@ -27,6 +27,7 @@ import numpy as np
 from etcompare._optional import require
 from etcompare.config import ProductSpec
 from etcompare.errors import ContractError, GridError
+from etcompare.io.zarr_rasters import is_zarr_uri, read_zarr_header, read_zarr_raw_window
 from etcompare.spatial import Grid, Window
 
 
@@ -57,6 +58,9 @@ def _header(ds: Any, path: str) -> RasterHeader:
 
 
 def read_header(path: str | os.PathLike[str]) -> RasterHeader:
+    if is_zarr_uri(path):
+        grid, nodata, scale, offset, dtype = read_zarr_header(path)
+        return RasterHeader(os.fspath(path), grid, nodata, scale, offset, dtype, count=1)
     with _open(path) as ds:
         return _header(ds, os.fspath(path))
 
@@ -84,18 +88,24 @@ def read_model_window(
     ``expect_grid`` (the full-raster grid) is checked so that a window computed
     for one grid is never applied to another.
     """
-    windows = require("rasterio.windows", "Reading rasters")
-    with _open(path) as ds:
-        header = _header(ds, os.fspath(path))
-        if header.count != 1:
-            raise GridError(f"{path}: expected 1 band, found {header.count}")
-        if expect_grid is not None and header.grid != expect_grid:
-            raise GridError(f"{path}: grid {header.grid.grid_id} differs from expected "
-                            f"{expect_grid.grid_id}")
+    if is_zarr_uri(path):
+        raw, grid, hdr_nd, hdr_sc, hdr_off, dtype = read_zarr_raw_window(
+            path, window=window, expect_grid=expect_grid)
+        header = RasterHeader(os.fspath(path), grid, hdr_nd, hdr_sc, hdr_off, dtype, count=1)
         scale, offset, nodata = _scaling(product, header)
-        win = None if window is None else windows.Window(
-            window.col_off, window.row_off, window.width, window.height)
-        raw = ds.read(1, window=win).astype("float64")
+    else:
+        windows = require("rasterio.windows", "Reading rasters")
+        with _open(path) as ds:
+            header = _header(ds, os.fspath(path))
+            if header.count != 1:
+                raise GridError(f"{path}: expected 1 band, found {header.count}")
+            if expect_grid is not None and header.grid != expect_grid:
+                raise GridError(f"{path}: grid {header.grid.grid_id} differs from expected "
+                                f"{expect_grid.grid_id}")
+            scale, offset, nodata = _scaling(product, header)
+            win = None if window is None else windows.Window(
+                window.col_off, window.row_off, window.width, window.height)
+            raw = ds.read(1, window=win).astype("float64")
     missing = ~np.isfinite(raw)
     if nodata is not None and not math.isnan(nodata):
         missing |= raw == nodata

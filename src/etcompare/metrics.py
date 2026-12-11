@@ -155,6 +155,15 @@ _DEFS = (
                      "KGE 2009 mean ratio"),
     MetricDefinition("mape", "100 * mean(|e| / |O|)", "%", "diagnostic",
                      "never a default or ranking metric"),
+    MetricDefinition("deming_slope",
+                     "(Syy - delta*Sxx + sqrt((Syy - delta*Sxx)**2 + 4*delta*Sxy**2)) / (2*Sxy)",
+                     "1", "descriptive",
+                     "Deming errors-in-variables regression slope of P on O (optional; "
+                     "descriptive, never ranked)"),
+    MetricDefinition("deming_intercept", "mean(P) - deming_slope * mean(O)", "value",
+                     "descriptive",
+                     "Deming errors-in-variables regression intercept of P on O (optional; "
+                     "descriptive, never ranked)"),
 )
 #: Every output metric and its definition.
 METRIC_DEFINITIONS: Final[Mapping[str, MetricDefinition]] = MappingProxyType(
@@ -187,7 +196,8 @@ def output_metrics(metrics: Iterable[str]) -> tuple[str, ...]:
 
 def compute_metrics(observed: Sequence[float] | np.ndarray, modeled: Sequence[float] | np.ndarray,
                     *, tolerance: NearZeroTolerance,
-                    metrics: Iterable[str] = DEFAULT_METRICS) -> dict[str, MetricResult]:
+                    metrics: Iterable[str] = DEFAULT_METRICS,
+                    deming_error_ratio: float = 1.0) -> dict[str, MetricResult]:
     """Metrics of one paired sample (definitions in the module docstring).
 
     The sample must already be the common mask: every value is used. Non-finite
@@ -223,6 +233,13 @@ def compute_metrics(observed: Sequence[float] | np.ndarray, modeled: Sequence[fl
     def kge() -> float:
         return 1.0 - math.sqrt((r() - 1) ** 2 + (sp / so - 1) ** 2 + (mp / mo - 1) ** 2)
 
+    deming_reason = spread_o or spread_p or ("zero_covariance" if abs(sxy) <= 1e-15 else None)
+
+    def deming_b() -> float:
+        d = float(deming_error_ratio)
+        diff = syy - d * sxx
+        return (diff + math.sqrt(diff * diff + 4.0 * d * sxy * sxy)) / (2.0 * sxy)
+
     # metric -> (reason it is undefined or None, value function)
     table: dict[str, tuple[str | None, Any]] = {
         "mbe": (None, lambda: me),
@@ -243,6 +260,8 @@ def compute_metrics(observed: Sequence[float] | np.ndarray, modeled: Sequence[fl
         "kge_2009_beta": (near_zero_mean, lambda: mp / mo),
         "mape": ("near_zero_observation" if bool((np.abs(o) <= tolerance.mean).any()) else None,
                  lambda: 100.0 * float((np.abs(e) / np.abs(o)).mean())),
+        "deming_slope": (deming_reason, deming_b),
+        "deming_intercept": (deming_reason, lambda: mp - deming_b() * mo),
     }
     out = {}
     for m in ids:
@@ -364,7 +383,8 @@ def _daily_rows(cohort: Cohort, spec: MetricSpec, support: Mapping[str, str],
         g = by_group.get(key)
         g = g if g is not None else paired.iloc[0:0]
         res = compute_metrics(g["observed_mm"].to_numpy(float), g["modeled_mm"].to_numpy(float),
-                              tolerance=spec.daily_tolerance, metrics=spec.metrics)
+                              tolerance=spec.daily_tolerance, metrics=spec.metrics,
+                              deming_error_ratio=spec.deming_error_ratio)
         k = dict(zip(_GROUP, key, strict=True))
         rows += _rows(res, {
             **base, **k, "scope": k["site_id"], "temporal_scale": "daily",
@@ -408,7 +428,7 @@ def _period_rows(cohort: Cohort, totals: PeriodTotals, spec: MetricSpec,
         g = g[g["observed_total_mm"].notna()].sort_values("period_start")
         res = compute_metrics(g["observed_total_mm"].to_numpy(float),
                               g["modeled_total_mm"].to_numpy(float), tolerance=tol,
-                              metrics=spec.metrics)
+                              metrics=spec.metrics, deming_error_ratio=spec.deming_error_ratio)
         if not len(g) and not empty:
             res = {m: MetricResult(None, "no_available_periods") for m in res}
         k = dict(zip([*_GROUP, "period_type", "product"], key, strict=True))

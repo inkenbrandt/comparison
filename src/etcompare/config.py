@@ -77,7 +77,9 @@ DEFAULT_METRICS: Final = (
     "pearson_r", "pearson_r_squared", "ols_slope", "ols_intercept",
 )
 #: Metrics computed only when listed. ``kge_2009`` also emits its three components.
-OPTIONAL_METRICS: Final = ("nrmse_mean_percent", "nse", "kge_2009", "mape")
+OPTIONAL_METRICS: Final = (
+    "nrmse_mean_percent", "nse", "kge_2009", "mape", "deming_slope", "deming_intercept",
+)
 METRIC_IDS: Final = DEFAULT_METRICS + OPTIONAL_METRICS
 
 #: Bootstrap interval methods (guide step 10; ``etcompare.bootstrap``).
@@ -663,6 +665,9 @@ class OpenETRasterSource:
     recursive: bool = True
     processing_tags: tuple[str, ...] = ()
     on_conflict: str = "error"
+    format: str = "geotiff"
+    site_id: str | None = None
+    variable: str = "et"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "processing_tags", tuple(self.processing_tags or ()))
@@ -673,6 +678,8 @@ class OpenETRasterSource:
                                     config_key="openet_rasters[].processing_tags")
         _choice(self.on_conflict, ON_CONFLICT_POLICIES, input="openet_rasters",
                 field="on_conflict", config_key="openet_rasters[].on_conflict")
+        _choice(self.format, ("geotiff", "zarr"), input="openet_rasters",
+                field="format", config_key="openet_rasters[].format")
 
 
 @dataclass(frozen=True)
@@ -1332,12 +1339,21 @@ class MetricSpec:
     comparisons: tuple[str, ...] | None = None
     cumulative_error: bool = True
     description: str | None = None
+    #: Error-variance ratio delta = var(err_P) / var(err_O) for optional Deming EIV regression.
+    deming_error_ratio: float = 1.0
 
     def __post_init__(self) -> None:
         mid = self.metric_set_id
         _require(mid, input="metric set", field="metric_set_id",
                  config_key="metric_sets[].metric_set_id")
         key = f"metric_sets.{mid}"
+        if (isinstance(self.deming_error_ratio, bool)
+                or not isinstance(self.deming_error_ratio, int | float)
+                or not math.isfinite(self.deming_error_ratio)
+                or self.deming_error_ratio <= 0):
+            raise ContractError(f"{key}: deming_error_ratio must be a finite positive number",
+                                config_key=f"{key}.deming_error_ratio")
+        object.__setattr__(self, "deming_error_ratio", float(self.deming_error_ratio))
         if not _METHOD_ID.match(str(mid)):
             raise ContractError(f"{key}: metric_set_id must be snake_case", config_key=key)
         for f in ("metrics", "period_aggregations", "period_products"):
@@ -1942,7 +1958,7 @@ class LandscapeLayerSpec:
     source: str
     crs: str
     nodata: float
-    assets: tuple[LayerAssetSpec, ...]
+    assets: tuple[LayerAssetSpec, ...] = ()
     legend: Mapping[int, str] | None = None
     legend_csv: Path | None = None
     units: str | None = None
@@ -1950,6 +1966,16 @@ class LandscapeLayerSpec:
     add_offset: float | None = None
     acquisition_date_source: str | None = None
     note: str | None = None
+    root: Path | None = None
+    glob: str | None = None
+    vintage_regex: str | None = None
+    date_regex: str | None = None
+    date_format: str = "%Y-%m-%d"
+    zarr_store: Path | None = None
+    zarr_variable: str | None = None
+    zarr_group: str | None = None
+    zarr_time_dim: str | None = None
+    zarr_on_duplicate_date: str = "error"
 
     def __post_init__(self) -> None:
         lid = self.layer_id
@@ -1966,8 +1992,35 @@ class LandscapeLayerSpec:
         if isinstance(self.nodata, bool) or not isinstance(self.nodata, int | float):
             raise ContractError(f"{key}: nodata must be a number", config_key=f"{key}.nodata")
         object.__setattr__(self, "nodata", float(self.nodata))
+
+        raw_assets = list(self.assets or ())
+        if self.zarr_store is not None:
+            if raw_assets or self.root is not None or self.glob is not None:
+                raise ContractError(f"{key}: declare zarr_store alone, without assets or root/glob",
+                                    config_key=f"{key}.zarr_store")
+            _require(self.zarr_variable, input=key, field="zarr_variable",
+                     config_key=f"{key}.zarr_variable")
+            _choice(self.zarr_on_duplicate_date, ("error", "first", "max_valid_pixels"),
+                    input=key, field="zarr_on_duplicate_date",
+                    config_key=f"{key}.zarr_on_duplicate_date")
+            from etcompare.io.zarr_rasters import discover_zarr_layer_assets
+
+            raw_assets = list(discover_zarr_layer_assets(
+                self.zarr_store, kind=self.kind, variable=str(self.zarr_variable),
+                group=self.zarr_group, time_dim=self.zarr_time_dim,
+                on_duplicate_date=self.zarr_on_duplicate_date,
+            ))
+        elif self.root is not None or self.glob is not None:
+            if raw_assets:
+                raise ContractError(f"{key}: declare either assets or root+glob, not both",
+                                    config_key=f"{key}.glob")
+            if self.root is None or not self.glob:
+                raise ContractError(f"{key}: root and glob must both be declared",
+                                    config_key=f"{key}.glob")
+            raw_assets = list(self._discover_glob_assets(key))
+
         assets = []
-        for i, a in enumerate(self.assets or ()):
+        for i, a in enumerate(raw_assets):
             akey = f"{key}.assets[{i}]"
             if not isinstance(a, LayerAssetSpec):
                 _check_keys(a, set(LayerAssetSpec.__dataclass_fields__), akey)
@@ -2020,6 +2073,51 @@ class LandscapeLayerSpec:
                 if isinstance(v, bool) or not isinstance(v, int | float) or not math.isfinite(v):
                     raise ContractError(f"{key}: {f} must be a finite number",
                                         config_key=f"{key}.{f}")
+
+    def _discover_glob_assets(self, key: str) -> tuple[LayerAssetSpec, ...]:
+        import datetime as _dt
+
+        assert self.root is not None and self.glob is not None
+        root = Path(self.root)
+        if not root.is_dir():
+            raise ContractError(f"{key}: root {root} is not a directory", config_key=f"{key}.root")
+        files = sorted(p for p in root.glob(self.glob) if p.is_file())
+        if not files:
+            raise ContractError(f"{key}: glob {self.glob!r} under {root} matched no files",
+                                config_key=f"{key}.glob")
+        out: list[LayerAssetSpec] = []
+        if self.kind == "categorical":
+            _require(self.vintage_regex, input=key, field="vintage_regex",
+                     config_key=f"{key}.vintage_regex")
+            rx = re.compile(str(self.vintage_regex))
+            for p in files:
+                m = rx.search(p.name)
+                if not m or m.lastindex is None:
+                    raise ContractError(
+                        f"{key}: filename {p.name!r} does not match vintage_regex "
+                        f"{self.vintage_regex!r}", config_key=f"{key}.vintage_regex",
+                    )
+                out.append(LayerAssetSpec(path=p, vintage=int(m.group(1))))
+        else:
+            _require(self.date_regex, input=key, field="date_regex",
+                     config_key=f"{key}.date_regex")
+            rx = re.compile(str(self.date_regex))
+            for p in files:
+                m = rx.search(p.name)
+                if not m or m.lastindex is None:
+                    raise ContractError(
+                        f"{key}: filename {p.name!r} does not match date_regex "
+                        f"{self.date_regex!r}", config_key=f"{key}.date_regex",
+                    )
+                try:
+                    d = _dt.datetime.strptime(m.group(1), self.date_format).date().isoformat()
+                except ValueError as exc:
+                    raise ContractError(
+                        f"{key}: {p.name!r} token {m.group(1)!r} does not match date_format "
+                        f"{self.date_format!r}", config_key=f"{key}.date_format",
+                    ) from exc
+                out.append(LayerAssetSpec(path=p, acquisition_date=d))
+        return tuple(out)
 
     def _asset(self, a: LayerAssetSpec, akey: str) -> LayerAssetSpec:
         if self.kind == "categorical":
@@ -4771,7 +4869,10 @@ def _config_from_dict(data: Mapping[str, Any], *, base_dir: Path | None,
             root=_path(body["root"], base_dir),  # type: ignore[arg-type]
             recursive=bool(body.get("recursive", True)),
             processing_tags=tuple(body.get("processing_tags") or ()),
-            on_conflict=body.get("on_conflict", "error")))
+            on_conflict=body.get("on_conflict", "error"),
+            format=body.get("format", "geotiff"),
+            site_id=body.get("site_id"),
+            variable=body.get("variable", "et")))
 
     footprints = []
     for i, body in enumerate(data.get("footprint_sets") or []):
@@ -4901,6 +5002,10 @@ def _config_from_dict(data: Mapping[str, Any], *, base_dir: Path | None,
                                  for a in (lay.get("assets") or [])]
                 if lay.get("legend_csv") is not None:
                     lay["legend_csv"] = _path(lay["legend_csv"], base_dir)
+                if lay.get("root") is not None:
+                    lay["root"] = _path(lay["root"], base_dir)
+                if lay.get("zarr_store") is not None:
+                    lay["zarr_store"] = _path(lay["zarr_store"], base_dir)
             layers[name] = lay
         kw["layers"] = layers
         kw["polygons"] = [{**p, "path": _path(p.get("path"), base_dir)} if isinstance(p, Mapping)

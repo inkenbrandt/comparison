@@ -516,3 +516,24 @@ def test_metric_set_config_errors(body, match):
             "metric_sets": [m]}
     with pytest.raises(ContractError, match=match):
         config_from_dict(data)
+
+
+def test_deming_eiv_regression_metrics():
+    o = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    p = 1.5 * o + 0.5
+    res = compute_metrics(o, p, tolerance=TOL, metrics=("deming_slope", "deming_intercept"))
+    assert res["deming_slope"].value == pytest.approx(1.5, rel=1e-12)
+    assert res["deming_intercept"].value == pytest.approx(0.5, rel=1e-12)
+
+    # With symmetric noise (delta=1), Deming slope lies between OLS(P|O) and 1/OLS(O|P)
+    o_noisy = np.array([1.0, 2.1, 2.9, 4.2, 4.8, 6.0])
+    p_noisy = np.array([1.3, 1.9, 3.2, 3.8, 5.1, 5.9])
+    r = compute_metrics(o_noisy, p_noisy, tolerance=TOL,
+                        metrics=("ols_slope", "deming_slope", "deming_intercept"))
+    ols_inv = np.var(p_noisy) / np.cov(o_noisy, p_noisy, ddof=0)[0, 1]
+    assert r["ols_slope"].value < r["deming_slope"].value < ols_inv
+    assert r["deming_intercept"].value == pytest.approx(
+        p_noisy.mean() - r["deming_slope"].value * o_noisy.mean(), rel=1e-12)
+
+    with pytest.raises(ContractError, match="deming_error_ratio"):
+        MetricSpec("bad_d", daily_tolerance=TOL, deming_error_ratio=0.0)

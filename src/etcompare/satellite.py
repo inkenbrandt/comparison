@@ -59,9 +59,16 @@ import numpy as np
 import pandas as pd
 
 from etcompare.cohorts import Cohort
-from etcompare.config import MetricSpec, SatelliteSupportSpec, SupportSourceSpec, to_plain
+from etcompare.config import (
+    MetricSpec,
+    SatelliteSupportSpec,
+    StationSpec,
+    SupportSourceSpec,
+    to_plain,
+)
 from etcompare.diagnostics import assign_bins
-from etcompare.errors import ContractError, DataValidationError
+from etcompare.errors import ContractError, DataValidationError, SchemaError
+from etcompare.io.tables import read_any
 from etcompare.metrics import METRIC_DEFINITIONS, compute_metrics
 from etcompare.schemas import (
     REPRESENTATIVENESS_AVAILABILITY,
@@ -353,3 +360,100 @@ def _subset_rows(spec: SatelliteSupportSpec, metric_spec: MetricSpec, cohort: Co
 def _units(metric: str) -> str:
     u = METRIC_DEFINITIONS[metric].units
     return "mm d-1" if u == "value" else u
+
+
+def _station_tzinfo(tz_str: str) -> Any:
+    import datetime as _dt
+    import re as _re
+    from zoneinfo import ZoneInfo
+
+    m = _re.fullmatch(r"UTC(?:([+-])(\d{2}):(\d{2}))?", tz_str.strip())
+    if m:
+        if m.group(1) is None:
+            return _dt.UTC
+        sign = 1 if m.group(1) == "+" else -1
+        return _dt.timezone(sign * _dt.timedelta(hours=int(m.group(2)), minutes=int(m.group(3))))
+    return ZoneInfo(tz_str.strip())
+
+
+def load_scene_overpass_covariates(
+    source: str | Any | pd.DataFrame,
+    stations: Mapping[str, StationSpec],
+    *,
+    site_column: str = "station_id",
+    timestamp_column: str = "datetime",
+    cloud_cover_column: str = "eo:cloud_cover",
+) -> pd.DataFrame:
+    """Convert a Landsat overpass table (e.g. ``landsat_passes.parquet``) to daily scene covariates.
+
+    Scene-level overpass counts and cloud cover are **labelled scene diagnostics only**,
+    never per-pixel clear-observation flags (D-011). Timestamps must be timezone-aware
+    (e.g. UTC ``+00:00``) and are explicitly converted to each station's declared timezone
+    before taking the calendar date; naive timestamps are refused.
+    """
+    if isinstance(source, pd.DataFrame):
+        df, where = source.copy(), "scene overpass table"
+    else:
+        df, where = read_any(source), str(source)
+    if site_column not in df.columns and site_column in (df.index.names or ()):
+        df = df.reset_index()
+    else:
+        df = df.reset_index(drop=True)
+    needed = [site_column, timestamp_column, cloud_cover_column]
+    missing = [c for c in needed if c not in df.columns]
+    if missing:
+        raise SchemaError(f"{where}: column(s) {missing} not found; available: {list(df.columns)}")
+
+    df["_site"] = df[site_column].astype("string").str.strip()
+    df = df[df["_site"].isin(list(stations))].copy()
+    if df.empty:
+        return pd.DataFrame(columns=[
+            "site_id", "date", "scene_overpass_count", "is_overpass_day",
+            "scene_cloud_cover_min_pct", "scene_cloud_cover_mean_pct",
+            "timestamp_conversion",
+        ])
+
+    raw_ts = df[timestamp_column]
+    if isinstance(raw_ts.dtype, pd.DatetimeTZDtype):
+        ts_utc = raw_ts.dt.tz_convert("UTC")
+    else:
+        if pd.api.types.is_datetime64_dtype(raw_ts.dtype):
+            raise DataValidationError(
+                f"{where}: {timestamp_column!r} is timezone-naive; scene overpass timestamps "
+                "must carry an explicit timezone (e.g. UTC) for conversion to station time"
+            )
+        ts_utc = pd.to_datetime(raw_ts, utc=False, errors="coerce")
+        if ts_utc.isna().any():
+            raise DataValidationError(f"{where}: unparseable timestamps in {timestamp_column!r}")
+        if not isinstance(ts_utc.dtype, pd.DatetimeTZDtype):
+            raise DataValidationError(
+                f"{where}: {timestamp_column!r} lacks timezone offsets; naive timestamps are "
+                "never assumed to be UTC"
+            )
+        ts_utc = ts_utc.dt.tz_convert("UTC")
+
+    tz_map = {sid: _station_tzinfo(st.timezone) for sid, st in stations.items()}
+    local_dates = [
+        pd.Timestamp(t.tz_convert(tz_map[sid]).date())
+        for sid, t in zip(df["_site"], ts_utc, strict=True)
+    ]
+    df["_date"] = pd.DatetimeIndex(local_dates)
+    df["_cc"] = pd.to_numeric(df[cloud_cover_column], errors="coerce")
+
+    grouped = (
+        df.groupby(["_site", "_date"], sort=True)
+        .agg(
+            scene_overpass_count=("_cc", "size"),
+            scene_cloud_cover_min_pct=("_cc", "min"),
+            scene_cloud_cover_mean_pct=("_cc", "mean"),
+        )
+        .reset_index()
+        .rename(columns={"_site": "site_id", "_date": "date"})
+    )
+    grouped["is_overpass_day"] = 1
+    grouped["timestamp_conversion"] = "utc_to_station_local"
+    return grouped[[
+        "site_id", "date", "scene_overpass_count", "is_overpass_day",
+        "scene_cloud_cover_min_pct", "scene_cloud_cover_mean_pct",
+        "timestamp_conversion",
+    ]]

@@ -305,6 +305,33 @@ def discover_openet_rasters(
     )
 
 
+def discover_openet_zarr(
+    store_path: str | os.PathLike[str],
+    *,
+    site_id: str | None = None,
+    models: ModelRegistry,
+    products: Mapping[str, ProductSpec] | None = None,
+    variable: str = "et",
+    on_conflict: OnConflict = "error",
+) -> DiscoveryResult:
+    """Index an OpenET station Zarr store (model subgroups) into a ``MODEL_MANIFEST``."""
+    from etcompare.io.zarr_rasters import discover_openet_zarr_rows
+
+    report = ValidationReport(f"openet zarr store {store_path}")
+    exclusions = ExclusionLog()
+    rows = discover_openet_zarr_rows(store_path, site_id=site_id, models=models,
+                                     products=products, variable=variable)
+    frame = pd.DataFrame(rows, columns=MODEL_MANIFEST.names)
+    attrs = {"root": str(store_path), "format": "zarr", "site_id": site_id, "variable": variable}
+    result = _finish(frame, schema=MODEL_MANIFEST, id_cols=["asset_id"],
+                     key_cols=["model", "date", "variable"], on_conflict=on_conflict,
+                     report=report, exclusions=exclusions, attributes=attrs,
+                     with_associations=True)
+    log_event(_log, "openet_zarr_manifest_built", store=str(store_path), site_id=site_id,
+              n_assets=len(result.manifest), n_conflicts=len(result.conflicts))
+    return result
+
+
 def discover_footprints(
     spec: FootprintSetSpec,
     *,

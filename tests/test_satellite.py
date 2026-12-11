@@ -298,3 +298,37 @@ def test_config_accepts_satellite_body():
 def test_config_rejections(body, match):
     with pytest.raises(ContractError, match=match):
         config_from_dict({**BASE, "satellite_support": [body]})
+
+
+def test_scene_overpass_covariates_utc_conversion_and_multiindex():
+    from etcompare.config import StationSpec
+    from etcompare.satellite import load_scene_overpass_covariates
+
+    stations = {SITE: StationSpec(SITE, "UTC-07:00", "local_standard_time", "start")}
+    # 2025-06-02 01:00 UTC is 2025-06-01 18:00 UTC-7 -> station date 2025-06-01!
+    idx = pd.MultiIndex.from_tuples([(SITE, 0), (SITE, 1), ("US-OTHER", 0)],
+                                    names=["station_id", "row"])
+    df = pd.DataFrame({
+        "datetime": pd.to_datetime([
+            "2025-06-01 17:55:00+00:00",
+            "2025-06-02 01:00:00+00:00",
+            "2025-06-01 18:00:00+00:00",
+        ]),
+        "eo:cloud_cover": [5.0, 25.0, 0.0],
+    }, index=idx)
+    out = load_scene_overpass_covariates(df, stations)
+    assert len(out) == 1
+    assert out.loc[0, "site_id"] == SITE
+    assert out.loc[0, "date"] == pd.Timestamp("2025-06-01")
+    assert out.loc[0, "scene_overpass_count"] == 2
+    assert out.loc[0, "scene_cloud_cover_min_pct"] == 5.0
+    assert out.loc[0, "scene_cloud_cover_mean_pct"] == 15.0
+    assert out.loc[0, "timestamp_conversion"] == "utc_to_station_local"
+
+    naive = pd.DataFrame({
+        "station_id": [SITE],
+        "datetime": pd.to_datetime(["2025-06-01 17:55:00"]),
+        "eo:cloud_cover": [5.0],
+    })
+    with pytest.raises(DataValidationError, match="timezone-naive"):
+        load_scene_overpass_covariates(naive, stations)

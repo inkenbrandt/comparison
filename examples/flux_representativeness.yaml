@@ -1,0 +1,201 @@
+# Landscape representativeness across 8 Utah FLUX stations using:
+#   - Annual NLCD Zarr cubes (Annual_NLCD_Utah/zarr/*.zarr, 2020-2025)
+#   - Annual CDL GeoTIFFs via glob/regex (CDL_Utah/CDL_<Location>_*.tif, 2020-2025)
+#   - Planet NDVI Zarr cubes (NDVI/zarr/US-*.zarr, deduplicated by max_valid_pixels)
+#   - Daily production ET-weighted footprints (footprints/<site>/weighted/)
+#   - Native OpenET 30 m model grids for 3x3 pixel window and nearest tower pixel
+
+data_roots:
+  FLUX: "C:/Users/Hutto/Documents/flux"
+
+x-station: &station
+  timezone: "UTC-07:00"
+  day_definition: local_standard_time
+  interval_label: start
+stations:
+  US-CdM: {<<: *station, latitude: 37.524693, longitude: -109.745804, land_cover: WSA}
+  US-UTD: {<<: *station, latitude: 38.1038,   longitude: -109.5952,   land_cover: CRO}
+  US-UTE: {<<: *station, latitude: 37.735287, longitude: -111.570816, land_cover: CRO}
+  US-UTG: {<<: *station, latitude: 39.018806, longitude: -110.162766, land_cover: CRO}
+  US-UTJ: {<<: *station, latitude: 37.281746, longitude: -109.53489,  land_cover: CRO}
+  US-UTL: {<<: *station, latitude: 40.187252, longitude: -109.65754}
+  US-UTV: {<<: *station, latitude: 40.12641,  longitude: -109.954735, land_cover: CRO}
+  US-UTW: {<<: *station, latitude: 39.445362, longitude: -110.72905,  land_cover: CRO}
+
+x-etw: &etw
+  layers: [etw]
+  weighting_method: production_nldas_eto_weighted_unverified
+  temporal_weighting: reference_et_weighted
+  value_semantics: normalized_cell_weight
+  domain_capture_column: et_weighted_coverage_pct
+
+footprint_sets:
+  - {<<: *etw, set_id: US-CdM_etw, root: "${FLUX}/footprints/US-CdM/weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-CdM_daily_domain_results.csv"}
+  - {<<: *etw, set_id: US-UTD_etw, root: "${FLUX}/footprints/US-UTD/weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTD_daily_domain_results.csv"}
+  - {<<: *etw, set_id: US-UTE_etw, root: "${FLUX}/footprints/US-UTE/weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTE_daily_domain_results.csv"}
+  - {<<: *etw, set_id: US-UTG_etw, root: "${FLUX}/footprints/US-UTG/weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTG_daily_domain_results.csv"}
+  - {<<: *etw, set_id: US-UTJ_etw, root: "${FLUX}/footprints/US-UTJ/weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTJ_daily_domain_results.csv"}
+  - {<<: *etw, set_id: US-UTL_etw, root: "${FLUX}/footprints/US-UTL/weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTL_daily_domain_results.csv"}
+  - {<<: *etw, set_id: US-UTV_etw, root: "${FLUX}/footprints/US-UTV/weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTV_daily_domain_results.csv"}
+  - {<<: *etw, set_id: US-UTW_etw, root: "${FLUX}/footprints/US-UTW/weighted", domain_capture_csv: "${FLUX}/footprints/domain_outputs/US-UTW_daily_domain_results.csv"}
+
+x-nlcd-legend: &nlcd_legend
+  0: Edge Fill (not NLCD)
+  11: Open Water
+  12: Perennial Ice/Snow
+  21: Developed, Open Space
+  22: Developed, Low Intensity
+  23: Developed, Medium Intensity
+  24: Developed, High Intensity
+  31: Barren Land (Rock/Sand/Clay)
+  41: Deciduous Forest
+  42: Evergreen Forest
+  43: Mixed Forest
+  52: Shrub/Scrub
+  71: Grassland/Herbaceous
+  81: Pasture/Hay
+  82: Cultivated Crops
+  90: Woody Wetlands
+  95: Emergent Herbaceous Wetlands
+  250: NLCD NoData
+
+x-rep-common: &rep_common
+  matching_policies: [nearest, previous_only]
+  contour_levels: [0.8]
+  methods: [footprint, pixel_window, nearest_tower_pixel]
+  window_sizes: [3]
+  negative_weight_tolerance: 1.0e-9
+
+x-nlcd-base: &nlcd_base
+  kind: categorical
+  source: "USGS Annual NLCD (2020-2025) Utah Zarr cube, 30 m UTM 12N"
+  crs: "EPSG:32612"
+  nodata: -9999.0
+  legend: *nlcd_legend
+  zarr_variable: landcover_class
+
+x-cdl-base: &cdl_base
+  kind: categorical
+  source: "USDA NASS Cropland Data Layer (2020-2025) Utah clip, 30 m UTM 12N"
+  crs: "EPSG:32612"
+  nodata: -9999.0
+  legend_csv: ../outputs/flux_representativeness/cdl_utah_legend.csv
+  root: "${FLUX}/CDL_Utah"
+  vintage_regex: "_(\\d{4})_"
+
+x-ndvi-base: &ndvi_base
+  kind: continuous
+  source: "PlanetScope daily NDVI Zarr cube, 3 m UTM 12N"
+  crs: "EPSG:32612"
+  nodata: .nan
+  units: "1"
+  scale_factor: 1.0
+  add_offset: 0.0
+  acquisition_date_source: "Planet scene timestamp in Zarr time coordinate"
+  zarr_variable: ndvi
+  zarr_on_duplicate_date: max_valid_pixels
+
+representativeness:
+  - <<: *rep_common
+    representativeness_id: us_utd_landscape
+    site_id: US-UTD
+    footprint_sets: [US-UTD_etw]
+    start: "2023-05-24"
+    end: "2025-10-22"
+    reference_grid_raster: "${FLUX}/OpenET_Daily_Tiffs/US-UTD/ensemble/US-UTD_ensemble_et_2023_07_03_ffb98_buffer400m_clip.tif"
+    layers:
+      nlcd: {<<: *nlcd_base, zarr_store: "${FLUX}/Annual_NLCD_Utah/zarr/Dugout.zarr"}
+      cdl:  {<<: *cdl_base,  glob: "CDL_Dugout_*.tif"}
+      ndvi: {<<: *ndvi_base, zarr_store: "${FLUX}/NDVI/zarr/US-UTD.zarr"}
+
+  - <<: *rep_common
+    representativeness_id: us_ute_landscape
+    site_id: US-UTE
+    footprint_sets: [US-UTE_etw]
+    start: "2024-06-18"
+    end: "2025-10-09"
+    reference_grid_raster: "${FLUX}/OpenET_Daily_Tiffs/US-UTE/ensemble/US-UTE_ensemble_et_2024_12_31_83342.tif"
+    layers:
+      nlcd: {<<: *nlcd_base, zarr_store: "${FLUX}/Annual_NLCD_Utah/zarr/Escalante.zarr"}
+      cdl:  {<<: *cdl_base,  glob: "CDL_Escalante_*.tif"}
+      ndvi: {<<: *ndvi_base, zarr_store: "${FLUX}/NDVI/zarr/US-UTE.zarr"}
+
+  - <<: *rep_common
+    representativeness_id: us_utg_landscape
+    site_id: US-UTG
+    footprint_sets: [US-UTG_etw]
+    start: "2025-03-24"
+    end: "2025-10-10"
+    reference_grid_raster: "${FLUX}/OpenET_Daily_Tiffs/US-UTG/ensemble/US-UTG_ensemble_et_2023_07_03_ffb98_buffer400m_clip.tif"
+    layers:
+      nlcd: {<<: *nlcd_base, zarr_store: "${FLUX}/Annual_NLCD_Utah/zarr/GreenRiver.zarr"}
+      cdl:  {<<: *cdl_base,  glob: "CDL_GreenRiver_*.tif"}
+      ndvi: {<<: *ndvi_base, zarr_store: "${FLUX}/NDVI/zarr/US-UTG.zarr"}
+
+  - <<: *rep_common
+    representativeness_id: us_utj_landscape
+    site_id: US-UTJ
+    footprint_sets: [US-UTJ_etw]
+    start: "2024-06-05"
+    end: "2025-10-09"
+    reference_grid_raster: "${FLUX}/OpenET_Daily_Tiffs/US-UTJ/ensemble/US-UTJ_ensemble_et_2024_07_02_a79f5_buffer400m_clip.tif"
+    layers:
+      nlcd: {<<: *nlcd_base, zarr_store: "${FLUX}/Annual_NLCD_Utah/zarr/Bluff.zarr"}
+      cdl:  {<<: *cdl_base,  glob: "CDL_Bluff_*.tif"}
+      ndvi: {<<: *ndvi_base, zarr_store: "${FLUX}/NDVI/zarr/US-UTJ.zarr"}
+
+  - <<: *rep_common
+    representativeness_id: us_utl_landscape
+    site_id: US-UTL
+    footprint_sets: [US-UTL_etw]
+    start: "2024-11-04"
+    end: "2025-10-10"
+    reference_grid_raster: "${FLUX}/OpenET_Daily_Tiffs/US-UTL/ensemble/US-UTL_ensemble_et_2024_07_31_6df60_buffer400m_clip.tif"
+    layers:
+      nlcd: {<<: *nlcd_base, zarr_store: "${FLUX}/Annual_NLCD_Utah/zarr/Pelican.zarr"}
+      cdl:  {<<: *cdl_base,  glob: "CDL_Pelican_*.tif"}
+      ndvi: {<<: *ndvi_base, zarr_store: "${FLUX}/NDVI/zarr/US-UTL.zarr"}
+
+  - <<: *rep_common
+    representativeness_id: us_utv_landscape
+    site_id: US-UTV
+    footprint_sets: [US-UTV_etw]
+    start: "2023-09-27"
+    end: "2025-10-14"
+    reference_grid_raster: "${FLUX}/OpenET_Daily_Tiffs/US-UTV/ensemble/US-UTV_ensemble_et_2024_07_31_6df60_buffer400m_clip.tif"
+    layers:
+      nlcd: {<<: *nlcd_base, zarr_store: "${FLUX}/Annual_NLCD_Utah/zarr/Myton.zarr"}
+      cdl:  {<<: *cdl_base,  glob: "CDL_Myton_*.tif"}
+      ndvi: {<<: *ndvi_base, zarr_store: "${FLUX}/NDVI/zarr/US-UTV.zarr"}
+
+  - <<: *rep_common
+    representativeness_id: us_utw_landscape
+    site_id: US-UTW
+    footprint_sets: [US-UTW_etw]
+    start: "2021-03-10"
+    end: "2025-10-10"
+    reference_grid_raster: "${FLUX}/OpenET_Daily_Tiffs/US-UTW/ensemble/US-UTW_ensemble_et_2023_07_03_ffb98_buffer400m_clip.tif"
+    layers:
+      nlcd: {<<: *nlcd_base, zarr_store: "${FLUX}/Annual_NLCD_Utah/zarr/Wellington.zarr"}
+      cdl:  {<<: *cdl_base,  glob: "CDL_Wellington_*.tif"}
+      ndvi: {<<: *ndvi_base, zarr_store: "${FLUX}/NDVI/zarr/US-UTW.zarr"}
+
+  - <<: *rep_common
+    representativeness_id: us_cdm_landscape
+    site_id: US-CdM
+    footprint_sets: [US-CdM_etw]
+    start: "2023-10-24"
+    end: "2025-10-09"
+    reference_grid_raster: "${FLUX}/OpenET_Daily_Tiffs/US-CdM/ensemble/US-CdM_ensemble_et_2024_07_02_a79f5_buffer400m_clip.tif"
+    layers:
+      ndvi: {<<: *ndvi_base, zarr_store: "${FLUX}/NDVI/zarr/US-CdM.zarr"}
+
+cache:
+  raster_identity: stat
+
+report:
+  title: "Utah Flux Stations: Landscape Representativeness (NLCD, CDL, Planet NDVI)"
+  formats: [markdown, html]
+  figure_formats: [png]
+
+output_dir: ../outputs/flux_representativeness

@@ -52,8 +52,19 @@ def file_identity(path: str | os.PathLike[str], kind: str = "sha256") -> dict[st
     """Identity of one input file: ``sha256`` of its bytes, or ``stat`` (size, mtime).
 
     A missing file has ``exists: False``; it is an identity too, so creating the file
-    later changes every key that includes it.
+    later changes every key that includes it. Zarr slice URIs identify their backing
+    store directory by existence and modification time.
     """
+    raw = os.fspath(path)
+    if raw.startswith("zarr://") or raw.startswith("zarr:\\"):
+        from etcompare.io.zarr_rasters import parse_zarr_uri
+
+        ref = parse_zarr_uri(raw)
+        store = Path(ref.store_path)
+        if not store.exists():
+            return {"path": raw, "store": str(store), "exists": False}
+        st = store.stat()
+        return {"path": raw, "store": str(store), "exists": True, "mtime_ns": st.st_mtime_ns}
     p = Path(path)
     if not p.is_file():
         return {"path": str(p), "exists": False}

@@ -486,10 +486,15 @@ class Workflow:
     # ================================================================== index
 
     def discovery(self, i: int) -> Any:
-        from etcompare.io.manifest import discover_openet_rasters
+        from etcompare.io.manifest import discover_openet_rasters, discover_openet_zarr
         from etcompare.registry import SiteRegistry
 
         src = self.cfg.openet_rasters[i]
+        if src.format == "zarr":
+            return self._once(("discovery", i), lambda: discover_openet_zarr(
+                src.root, site_id=src.site_id, models=self.cfg.model_registry(),
+                products=self.cfg.products, variable=src.variable,
+                on_conflict=src.on_conflict))  # type: ignore[arg-type]
         return self._once(("discovery", i), lambda: discover_openet_rasters(
             src.root, models=self.cfg.model_registry(),
             sites=SiteRegistry(self.cfg.site_aliases), products=self.cfg.products,
@@ -1596,7 +1601,14 @@ def landscape(cfg: Config, spec: RepresentativenessSpec) -> tuple[Any, list[str]
                                     "code": "layer_unreadable", "reason": f"{a.path}: {exc}"})
                 got = []
                 break
-            notes.append(f"layer {name} asset {a.path.name}: sha256 {file_sha256(a.path)[:16]}, "
+            from etcompare.io.zarr_rasters import is_zarr_uri, parse_zarr_uri
+
+            if is_zarr_uri(a.path):
+                zref = parse_zarr_uri(a.path)
+                ident = f"zarr {Path(zref.store_path).name}[{zref.dim}={zref.selector}]"
+            else:
+                ident = f"sha256 {file_sha256(a.path)[:16]}"
+            notes.append(f"layer {name} asset {a.path.name}: {ident}, "
                          f"reference {a.period[0]}..{a.period[1]}, window "
                          f"{got[-1].grid.height}x{got[-1].grid.width} cells")
         if got:
